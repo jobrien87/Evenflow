@@ -1,9 +1,19 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/AuthContext';
-import { EdSuggestionBox } from '../ui';
+import { EdSuggestionBox, DateRangeFilter } from '../ui';
+import { resolveDateRange } from '../lib/dateRange';
 import { fireCelebration } from '../lib/celebrations';
 import { money, centsToDollarInput, dollarsToCents } from '../lib/format';
+
+// Same two presets RunningReportPage.jsx already uses, for the same
+// reason: goals, like every other period-scoped report in this app,
+// default to "this month" rather than clumping every month ever seeded
+// into one flat list.
+const PERIODS = [
+  { key: 'month', label: 'This month', from: () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); } },
+  { key: 'quarter', label: 'This quarter', from: () => { const d = new Date(); return new Date(d.getFullYear(), Math.floor(d.getMonth() / 3) * 3, 1); } },
+];
 
 const METRICS = ['sales', 'quotes', 'calls', 'contacts', 'premium_cents', 'items', 'cross_sells', 'winbacks', 'transfers'];
 // The one metric whose targetValue/actual are dollar-denominated (stored
@@ -69,15 +79,21 @@ export default function GoalsPanel() {
   const [aiNote, setAiNote] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState({ metric: 'sales', targetValue: '', periodStart: '', periodEnd: '' });
+  const [periodKey, setPeriodKey] = useState('month');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
 
   useEffect(() => {
     load();
-  }, []);
+  }, [periodKey, customFrom, customTo]);
 
   async function load() {
     setLoadError('');
+    const range = resolveDateRange(periodKey, PERIODS, customFrom, customTo);
+    if (!range) return; // custom selected, dates not both picked yet
+    const params = `?from=${range.from}&to=${range.to}`;
     try {
-      const [goalData, userData] = await Promise.all([api.goals(), canManage ? api.users('') : Promise.resolve({ users: [] })]);
+      const [goalData, userData] = await Promise.all([api.goals(params), canManage ? api.users('') : Promise.resolve({ users: [] })]);
       setGoals(goalData.goals);
       setAgencyTotals(goalData.agencyTotals || []);
       setUsers(userData.users.filter((u) => u.role === 'PRODUCER'));
@@ -212,7 +228,18 @@ export default function GoalsPanel() {
     <div style={s.wrap}>
       <div style={s.headerRow}>
         <h3 style={s.h3}>{canManage ? `GOALS (${goals.length})` : `MY GOALS (${goals.length})`}</h3>
-        {canManage && <button style={s.smallButton} onClick={openForm}>+ SET GOAL</button>}
+        <div style={s.headerActions}>
+          <DateRangeFilter
+            presets={PERIODS.map((p) => ({ key: p.key, label: p.label.toUpperCase() }))}
+            periodKey={periodKey}
+            onSelectPreset={setPeriodKey}
+            customFrom={customFrom}
+            customTo={customTo}
+            onCustomFromChange={setCustomFrom}
+            onCustomToChange={setCustomTo}
+          />
+          {canManage && <button style={s.smallButton} onClick={openForm}>+ SET GOAL</button>}
+        </div>
       </div>
 
       <div style={{ marginBottom: 16 }}>
@@ -347,7 +374,8 @@ const s = {
   wrap: {},
   loadErrorBox: { background: 'var(--danger-soft)', border: '1px solid rgba(255, 77, 94, 0.4)', color: 'var(--danger)', padding: 16, borderRadius: 8, fontSize: 13, display: 'flex', alignItems: 'center', gap: 12 },
   retryButton: { padding: '6px 14px', background: 'transparent', border: '1px solid var(--danger)', color: 'var(--danger)', borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 700 },
-  headerRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  headerRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12, flexWrap: 'wrap', gap: 10 },
+  headerActions: { display: 'flex', alignItems: 'flex-start', gap: 10 },
   h3: { color: 'var(--text-secondary)', fontSize: 12, letterSpacing: 2 },
   smallButton: { padding: '8px 14px', background: 'var(--accent-gradient)', color: 'var(--accent-on)', border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 },
   aiBox: { background: 'var(--accent-gradient-soft)', border: '1px solid var(--border-accent)', borderRadius: 8, padding: 14, marginBottom: 14 },

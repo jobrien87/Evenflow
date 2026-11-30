@@ -383,6 +383,30 @@ router.post('/:agencyId/demo/reseed', requireRole('PLATFORM_OWNER'), async (req,
     if (!agency.isDemo) {
       return res.status(400).json({ success: false, error: 'NOT_DEMO', message: 'Reseeding is only available for demo agencies.' });
     }
+
+    // createDemoAgencyShell syncs a demo agency's plan entitlements onto
+    // its Agency row at creation time, but this reseed path never went
+    // through that — any agency created before that sync existed, or
+    // whose plan has changed since, stays stuck at its old
+    // crmEnabled/transfersEnabled/coachingEnabled values forever unless a
+    // reseed also re-syncs them. Self-healing here means RESEED DEMO DATA
+    // alone fixes it, with no separate admin step needed.
+    const activeSubscription = await prisma.agencySubscription.findFirst({
+      where: { agencyId, status: { in: ACTIVE_SUBSCRIPTION_STATUSES } },
+      include: { plan: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (activeSubscription) {
+      await prisma.agency.update({
+        where: { id: agencyId },
+        data: {
+          crmEnabled: activeSubscription.plan.crmEnabled,
+          transfersEnabled: activeSubscription.plan.transfersEnabled,
+          coachingEnabled: activeSubscription.plan.coachingEnabled,
+        },
+      });
+    }
+
     const result = await seedRealisticDemoData(agency.id);
     if (!result.seeded) {
       return res.status(400).json({ success: false, error: result.reason || 'NOT_SEEDED', message: 'This agency has no producers to assign demo data to yet — add a producer first.' });

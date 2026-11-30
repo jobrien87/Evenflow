@@ -94,6 +94,58 @@ test('GET /financials/by-agent: a Sale dated the 1st of the month is not dropped
   await prisma.sale.delete({ where: { id: sale.id } });
 });
 
+test('GET /financials/by-vendor: cost-per-lead counts a Lead by its real receivedAt, not the row-write-time createdAt — a backdated lead outside the requested range must not inflate the count', async () => {
+  const vendor = await prisma.vendor.create({
+    data: { agencyId, name: `Fin Vendor ${suffix}`, email: `fin-vendor-${suffix}@test.local`, product: 'AUTO', category: 'INTERNET', costPerLeadCents: 500, status: 'LIVE', distributionMode: 'ROUND_ROBIN' },
+  });
+
+  const now = new Date();
+  const from = new Date(now.getFullYear(), now.getMonth(), 1); // start of this month
+  const to = now;
+
+  async function createLead(receivedAt) {
+    const customer = await prisma.customer.create({ data: { firstName: 'Fin', lastName: `Lead${Date.now()}${Math.random()}` } });
+    return prisma.lead.create({
+      data: {
+        agencyId, customerId: customer.id, source: 'vendor', vendorId: vendor.id, product: 'AUTO',
+        status: 'NEW', leadType: 'INTERNET', receivedAt, assignedAt: receivedAt,
+        // createdAt is deliberately left at its own default (row-write
+        // time, i.e. "now") for both leads — only receivedAt differs.
+        // This is the exact shape a backdated demo/import lead has.
+      },
+    });
+  }
+
+  // Inside the requested range — must count either way.
+  const inRangeLead = await createLead(new Date(from.getTime() + 24 * 60 * 60 * 1000));
+  // Genuinely outside the requested range (6 months before it starts) —
+  // must NOT count once the query correctly filters on receivedAt,
+  // regardless of its createdAt (row-write time) sitting inside the
+  // range like every lead's does.
+  const outOfRangeLead = await createLead(new Date(from.getTime() - 180 * 24 * 60 * 60 * 1000));
+
+  const costEvent = await prisma.costEvent.create({
+    data: { agencyId, vendorId: vendor.id, category: 'VENDOR_LEAD_COST', amountCents: 500, occurredAt: new Date(from.getTime() + 24 * 60 * 60 * 1000) },
+  });
+
+  try {
+    const params = `?agencyId=${agencyId}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
+    const res = await fetch(`${baseUrl}/api/financials/by-vendor${params}`, { headers: { Cookie: ownerCookie } });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+
+    const row = body.vendors.find((v) => v.vendorId === vendor.id);
+    assert.ok(row, 'the vendor must appear in the by-vendor breakdown');
+    assert.equal(row.leadsReceived, 1, 'only the lead genuinely received within the range must count, not the backdated one');
+    assert.equal(row.costPerLead, 5, 'cost-per-lead must reflect the real in-range lead count ($5.00), not be diluted by an out-of-range lead');
+  } finally {
+    await prisma.costEvent.delete({ where: { id: costEvent.id } });
+    await prisma.lead.deleteMany({ where: { id: { in: [inRangeLead.id, outOfRangeLead.id] } } });
+    await prisma.customer.deleteMany({ where: { id: { in: [inRangeLead.customerId, outOfRangeLead.customerId] } } });
+    await prisma.vendor.delete({ where: { id: vendor.id } });
+  }
+});
+
 test('GET /financials/by-agent: a Sale credited to someone outside the active roster gets its own real, named row, not an anonymous bucket', async () => {
   const sale = await createSale({ saleDate: new Date('2026-02-15'), assignedToId: deactivatedProducerId });
 

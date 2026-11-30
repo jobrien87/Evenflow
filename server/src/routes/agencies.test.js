@@ -261,6 +261,44 @@ test('a global concurrency cap limits background demo seeds to one platform-wide
   }
 });
 
+test('POST /:agencyId/demo/reseed re-syncs the agency\'s plan entitlements, self-healing one created before that sync existed', async () => {
+  const createRes = await fetch(`${baseUrl}/api/agencies/demo`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: platformOwnerCookie },
+    body: JSON.stringify({
+      agencyName: `Route Demo Agency Entitlement Resync ${suffix}`,
+      owner: { firstName: 'Resync', lastName: 'Demo', email: `route-demo-resync-owner-${suffix}@test.local` },
+      password: 'password123',
+      seedDemoData: false,
+    }),
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+
+  try {
+    // Simulate an agency that predates the entitlement-sync fix (or whose
+    // plan changed since) — stuck at the schema defaults a never-synced
+    // row would have.
+    await prisma.agency.update({ where: { id: created.agency.id }, data: { transfersEnabled: false, coachingEnabled: false } });
+
+    const reseedRes = await fetch(`${baseUrl}/api/agencies/${created.agency.id}/demo/reseed`, {
+      method: 'POST', headers: { Cookie: platformOwnerCookie },
+    });
+    // This agency has no producers, so the seed step itself still
+    // correctly declines — the entitlement sync must happen regardless,
+    // not only on a successful reseed.
+    assert.equal(reseedRes.status, 400);
+
+    const agencyAfter = await prisma.agency.findUnique({ where: { id: created.agency.id } });
+    assert.equal(agencyAfter.transfersEnabled, true, 'transfersEnabled must be re-synced from the agency\'s Full Platform plan');
+    assert.equal(agencyAfter.coachingEnabled, true, 'coachingEnabled must be re-synced from the agency\'s Full Platform plan');
+  } finally {
+    await prisma.agencySubscription.deleteMany({ where: { agencyId: created.agency.id } });
+    await prisma.session.deleteMany({ where: { userId: created.owner.id } });
+    await prisma.user.delete({ where: { id: created.owner.id } });
+    await prisma.agency.delete({ where: { id: created.agency.id } });
+  }
+});
+
 test('GET /agencies enriches each row with its real active owner (ownerId/ownerName) — the "Log in as" button\'s target — and omits it for an agency with no active owner', async () => {
   const res = await fetch(`${baseUrl}/api/agencies?pageSize=200`, { headers: { Cookie: platformOwnerCookie } });
   assert.equal(res.status, 200);

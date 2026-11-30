@@ -100,7 +100,14 @@ router.get('/by-vendor', requireRole('AGENCY_OWNER', 'PLATFORM_OWNER'), async (r
       vendors.map(async (v) => {
         const [costAgg, leads] = await Promise.all([
           prisma.costEvent.aggregate({ where: { vendorId: v.id, occurredAt: { gte: from, lt: to } }, _sum: { amountCents: true } }),
-          prisma.lead.findMany({ where: { vendorId: v.id, createdAt: { gte: from, lt: to } }, select: { status: true } }),
+          // receivedAt (not createdAt) — matches CostEvent.occurredAt above.
+          // A lead's createdAt is when its row was written (e.g. a bulk
+          // import/demo seed, which can backdate receivedAt far outside
+          // that moment), not when it was actually received; filtering on
+          // createdAt here silently ignored the requested date range for
+          // any backdated data, understating cost-per-lead by counting
+          // leads from well outside the window in the denominator.
+          prisma.lead.findMany({ where: { vendorId: v.id, receivedAt: { gte: from, lt: to } }, select: { status: true } }),
         ]);
         const costCents = costAgg._sum.amountCents || 0;
         const leadCount = leads.length;

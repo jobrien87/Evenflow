@@ -21,6 +21,22 @@ router.get('/', async (req, res, next) => {
     if (req.query.userId) where.userId = req.query.userId;
     if (req.user.role === 'PRODUCER') where.userId = req.user.id;
 
+    // Optional period filter — a goal "falls within" the requested range
+    // when its own period overlaps it at all (periodStart before the
+    // range ends AND periodEnd after the range begins), not only when it
+    // starts inside the range. Both from/to must be present to apply it;
+    // absent either, every caller's existing unfiltered behavior is
+    // unchanged (e.g. a producer-scoped lookup elsewhere that wants full
+    // history).
+    if (req.query.from && req.query.to) {
+      const from = new Date(req.query.from);
+      const to = new Date(req.query.to);
+      if (!Number.isNaN(from.getTime()) && !Number.isNaN(to.getTime())) {
+        where.periodStart = { lte: to };
+        where.periodEnd = { gte: from };
+      }
+    }
+
     const goals = await prisma.goal.findMany({
       where,
       orderBy: { periodStart: 'desc' },
