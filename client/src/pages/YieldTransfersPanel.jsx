@@ -31,6 +31,18 @@ function statusTone(status) {
   return 'neutral';
 }
 
+// There's no "missed/expired" status in the data model — a transfer that
+// sat unclaimed too long is still just a plain NEW lead with no assignee.
+// Computed here, client-side, from fields that already exist (status +
+// assignedToId + age) rather than inventing new backend state, so a
+// genuinely stale, never-claimed transfer reads as distinctly different
+// from one that arrived five minutes ago.
+const MISSED_AFTER_HOURS = 24;
+function isMissed(lead) {
+  if (lead.status !== 'NEW' || lead.assignedToId) return false;
+  return Date.now() - new Date(lead.receivedAt).getTime() > MISSED_AFTER_HOURS * 60 * 60 * 1000;
+}
+
 // A stable, distinct color per Telemarketer id so an Agency Owner can
 // pattern-match "who submitted this" across a long list at a glance,
 // without reading names on every card. Hashed to a hue rather than
@@ -96,9 +108,17 @@ export default function YieldTransfersPanel() {
     }
   }
 
+  // Bounded to recent activity — GET /leads has no date filter by default,
+  // so a reseed's entire 6-month transfer history would otherwise mix in
+  // with today's genuinely live submissions, burying the handful of
+  // recent examples (one completed, one missed) a Platform Owner actually
+  // wants to point to here.
+  const LIVE_WINDOW_DAYS = 30;
+
   async function load() {
     try {
-      const data = await api.leads('?source=telemarketer');
+      const from = new Date(Date.now() - LIVE_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
+      const data = await api.leads(`?source=telemarketer&from=${encodeURIComponent(from)}`);
       setLeads(data.leads);
       setLeadTotal(data.total ?? data.leads.length);
       setNotEntitled(false);
@@ -406,9 +426,16 @@ function LeadCard({ lead, onDisposition, onDiscuss, selected, onToggleSelected }
               {lead.createdBy && <span style={s.tmBadge(tmColor(lead.createdBy.id))} title={`${lead.createdBy.firstName} ${lead.createdBy.lastName}`}>{tmInitials(lead.createdBy)}</span>}
               Submitted by {lead.createdBy ? `${lead.createdBy.firstName} ${lead.createdBy.lastName}` : 'a telemarketer'} · {new Date(lead.receivedAt).toLocaleString()}
             </div>
+            <div style={s.meta}>
+              {lead.assignedTo
+                ? `Received by ${lead.assignedTo.firstName} ${lead.assignedTo.lastName}`
+                : 'Not yet claimed by a producer'}
+            </div>
           </div>
         </div>
-        <Badge tone={statusTone(lead.status)}>{lead.status.replace(/_/g, ' ')}</Badge>
+        <Badge tone={isMissed(lead) ? 'danger' : statusTone(lead.status)}>
+          {isMissed(lead) ? 'MISSED — UNCLAIMED' : lead.status.replace(/_/g, ' ')}
+        </Badge>
       </div>
 
       <div style={s.infoGrid}>

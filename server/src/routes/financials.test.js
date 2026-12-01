@@ -116,16 +116,21 @@ test('GET /financials/by-vendor: cost-per-lead counts a Lead by its real receive
     });
   }
 
-  // Inside the requested range — must count either way.
-  const inRangeLead = await createLead(new Date(from.getTime() + 24 * 60 * 60 * 1000));
+  // Inside the requested range — must count either way. Deliberately
+  // `from` itself (the first instant of the range), never `from + N` —
+  // "now" can be as early as the 1st of the month, leaving zero buffer
+  // between `from` and `to`, so anything later than `from` risks landing
+  // after `to` and silently falling outside the range being tested.
+  const inRangeLead = await createLead(from);
   // Genuinely outside the requested range (6 months before it starts) —
   // must NOT count once the query correctly filters on receivedAt,
   // regardless of its createdAt (row-write time) sitting inside the
   // range like every lead's does.
   const outOfRangeLead = await createLead(new Date(from.getTime() - 180 * 24 * 60 * 60 * 1000));
 
+  // Same reasoning as inRangeLead above — `from` itself, never `from + N`.
   const costEvent = await prisma.costEvent.create({
-    data: { agencyId, vendorId: vendor.id, category: 'VENDOR_LEAD_COST', amountCents: 500, occurredAt: new Date(from.getTime() + 24 * 60 * 60 * 1000) },
+    data: { agencyId, vendorId: vendor.id, category: 'VENDOR_LEAD_COST', amountCents: 500, occurredAt: from },
   });
 
   try {

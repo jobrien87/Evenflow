@@ -330,6 +330,52 @@ test('seedRealisticDemoData: fake-but-safe Record Store subscriptions exist, nev
   }
 });
 
+test('seedRealisticDemoData: a reseed on any day produces real, resolved production within the last couple of days — "this month" is never structurally empty', async () => {
+  const recentSale = await prisma.sale.findFirst({
+    where: { agencyId: agency.id, saleDate: { gte: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) } },
+  });
+  assert.ok(recentSale, 'at least one Sale must be dated within the last 2 days — the fix for the Goals/Financials "this month" dead zone');
+
+  const recentSoldLead = await prisma.lead.findFirst({
+    where: { agencyId: agency.id, status: 'SOLD', receivedAt: { gte: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) } },
+  });
+  assert.ok(recentSoldLead, 'a lead received only a couple of days ago must already be able to resolve to SOLD');
+});
+
+test('seedRealisticDemoData: the Agency Activity Feed shows real, varied team activity — not just the one reseed event', async () => {
+  const events = await prisma.auditEvent.findMany({ where: { agencyId: agency.id } });
+  const actions = new Set(events.map((e) => e.action));
+  assert.ok(events.length > 1, 'more than just the single agency.demoReseeded event must exist');
+  assert.ok(actions.has('agency.demoReseeded'));
+  assert.ok(actions.has('sale.created') || actions.has('lead.disposition') || actions.has('task.completed'), 'real sampled team-activity events must exist alongside the reseed event itself');
+  for (const event of events) {
+    if (event.action !== 'agency.demoReseeded') {
+      assert.ok(event.actorId, `a real ${event.action} event must have a real actor, not an anonymous one`);
+    }
+  }
+});
+
+test('seedRealisticDemoData: a reseed re-syncs the Activity Feed instead of piling up across repeated reseeds', async () => {
+  const before = await prisma.auditEvent.count({ where: { agencyId: agency.id } });
+  await seedRealisticDemoData(agency.id, SMALL);
+  const after = await prisma.auditEvent.count({ where: { agencyId: agency.id } });
+  // Same seed config -> roughly the same shape each time, never additive.
+  assert.ok(after <= before * 1.5, 'a reseed must clear the prior Activity Feed, not accumulate on top of it indefinitely');
+});
+
+test('seedRealisticDemoData: Main Stage\'s Appointments are seeded against real vendor-sourced leads, with a mix of past and upcoming', async () => {
+  const appointments = await prisma.appointment.findMany({ where: { agencyId: agency.id } });
+  assert.ok(appointments.length > 0, 'at least one Appointment must exist');
+  const now = new Date();
+  assert.ok(appointments.some((a) => a.startAt < now), 'at least one appointment must already be in the past (resolved)');
+  assert.ok(appointments.some((a) => a.startAt >= now), 'at least one appointment must still be upcoming');
+  for (const appt of appointments) {
+    const lead = await prisma.lead.findUnique({ where: { id: appt.leadId }, select: { vendorId: true } });
+    assert.ok(lead.vendorId, 'an Appointment must only ever be seeded against a vendor-sourced lead, never a transfer (vendorId is a required FK)');
+    assert.equal(appt.vendorId, lead.vendorId);
+  }
+});
+
 test('seedRealisticDemoData: the full Backstage HR suite is seeded for every roster member', async () => {
   const roster = [owner, ...producers, ...telemarketers];
 

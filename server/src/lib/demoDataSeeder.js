@@ -238,6 +238,12 @@ async function wipeAgencyDemoData(agencyId) {
   const vendorIds = (await prisma.vendor.findMany({ where: { agencyId }, select: { id: true } })).map((v) => v.id);
   const saleIds = (await prisma.sale.findMany({ where: { agencyId }, select: { id: true } })).map((s) => s.id);
 
+  // Every reseed now writes its own sampled Activity Feed entries (see
+  // "Agency Activity Feed" below) plus one agency.demoReseeded event —
+  // cleared first so a repeated reseed refreshes the feed instead of
+  // piling reseed-generation after reseed-generation on top of each other.
+  await prisma.auditEvent.deleteMany({ where: { agencyId } });
+
   // TrainingAssignment/LessonCompletion carry no agencyId of their own
   // (platform-wide course content, per-user assignment) — scoped via a
   // relation filter down to this agency's own users instead. This clears
@@ -405,7 +411,15 @@ function buildLeadBundle({
   const customerId = uuid();
   const leadId = uuid();
   const zip = weightedPick(zipTiers.map((t) => ({ value: t.zip, weight: t.weight })));
-  const receivedAt = new Date(day.getTime() + randomInt(8, 18) * 60 * 60 * 1000);
+  // Clamped to never exceed "now" — for the loop's final day (today),
+  // adding up to 18 hours of day-of-day jitter on top of "today" can
+  // otherwise land after the real current instant, which (combined with
+  // the tightened isOld/sale-lag windows below) could push a resulting
+  // Sale's date into the future relative to any report's own "now" –
+  // silently excluding it from an exclusive `lt: now` date filter
+  // (e.g. billboard.js's dateRangeWhere) instead of making it visible,
+  // defeating the entire point of shrinking those windows.
+  const receivedAt = new Date(Math.min(day.getTime() + randomInt(8, 18) * 60 * 60 * 1000, now.getTime()));
   const isTransfer = !!tm;
 
   let status;
@@ -474,7 +488,7 @@ function buildLeadBundle({
   // follow-up task so the Tasks page and work queue look genuinely active
   // right now, not just historically.
   if (status === 'SOLD') {
-    buckets.leadNotes.push({ id: uuid(), leadId, authorId: producer.id, content: randomChoice(SOLD_NOTES), createdAt: new Date(receivedAt.getTime() + randomInt(1, 5) * 24 * 60 * 60 * 1000) });
+    buckets.leadNotes.push({ id: uuid(), leadId, authorId: producer.id, content: randomChoice(SOLD_NOTES), createdAt: new Date(Math.min(receivedAt.getTime() + randomInt(0, 2) * 24 * 60 * 60 * 1000, now.getTime())) });
     if (Math.random() < 0.3) {
       const dueAt = new Date(receivedAt.getTime() + randomInt(5, 10) * 24 * 60 * 60 * 1000);
       buckets.tasks.push({
@@ -555,7 +569,16 @@ async function seedRealisticDemoData(agencyId, options = {}) {
       const day = new Date(start);
       day.setDate(day.getDate() + dayOffset);
       const ageDays = daysBetween(day, now);
-      const isOld = ageDays >= 10;
+      // A lead still needs a little real time to accumulate notes/tasks
+      // before it can realistically resolve — but this threshold also
+      // sets a hard floor on how recent a SOLD/terminal lead (and its
+      // Sale, see buildSaleAndRevenue's own lag below) can ever be. Too
+      // high a value here guarantees an empty trailing window right
+      // before "now" on every single reseed — exactly the window Goals'
+      // and Financials' "this month" default (see goals.js/financials.js)
+      // looks at first. Kept small on purpose so a demo viewed on any day
+      // of any month still shows real, recent, resolved production.
+      const isOld = ageDays >= 2;
 
       const generalToday = cfg.leadsPerDay - cfg.transfersPerDay;
       for (let i = 0; i < generalToday; i++) {
@@ -607,7 +630,14 @@ async function seedRealisticDemoData(agencyId, options = {}) {
       const { firstName, lastName } = demoName();
       const customerId = uuid();
       const zip = weightedPick(zipTiers.map((t) => ({ value: t.zip, weight: t.weight })));
-      const receivedAt = new Date(now.getTime() - randomInt(10, 6 * 60) * 60 * 1000); // last 10min-6h
+      // The very first one is deliberately left several days stale
+      // (instead of the fresh 10min-6h every other unclaimed lead gets)
+      // — a genuinely missed transfer, old enough for the client's MISSED
+      // treatment to pick up, distinct from the rest of the current,
+      // just-arrived unclaimed queue.
+      const receivedAt = i === 0
+        ? new Date(now.getTime() - randomInt(3, 5) * 24 * 60 * 60 * 1000)
+        : new Date(now.getTime() - randomInt(10, 6 * 60) * 60 * 1000); // last 10min-6h
       const tm = roster.telemarketers[i % roster.telemarketers.length];
       moshpitCustomers.push({ id: customerId, firstName, lastName, zip, state: 'GA' });
       moshpitLeads.push({
@@ -643,7 +673,14 @@ async function seedRealisticDemoData(agencyId, options = {}) {
   function buildSaleAndRevenue(input) {
     const items = randomItems();
     const premiumCents = randomPremiumCents(input.productFamily);
-    const saleDate = new Date(input.receivedAt.getTime() + randomInt(1, 5) * 24 * 60 * 60 * 1000);
+    // Same tightened lag as the isOld threshold above — a sale can close
+    // same-day to 2 days after intake (realistic; not every sale takes a
+    // week), which keeps recent-production data flowing all the way up
+    // to "now" instead of stopping several days short of it. Clamped to
+    // never exceed "now" itself, for the same reason receivedAt is above
+    // — a sale literally dated in the future would silently vanish from
+    // any report whose own date filter excludes anything past its "now".
+    const saleDate = new Date(Math.min(input.receivedAt.getTime() + randomInt(0, 2) * 24 * 60 * 60 * 1000, now.getTime()));
     const { firstName, lastName } = demoName();
     const saleId = uuid();
     saleRows.push({
@@ -954,6 +991,85 @@ async function seedRealisticDemoData(agencyId, options = {}) {
   }));
   await createManyChunked(prisma.recordStoreSubscription, recordStoreSubscriptionRows);
 
+  // --- Agency Activity Feed: real audit events for recent activity ---
+  // This whole seeder bulk-inserts Lead/Sale/Task rows directly
+  // (createMany), bypassing the normal per-action routes that would
+  // otherwise call recordAudit() on every mutation — so without this
+  // step, the only AuditEvent this entire reseed ever produces is the
+  // one for the reseed action itself, below, and Main Stage's Agency
+  // Activity Feed never shows real team activity. Sampled against what
+  // was actually just created, each one backdated to match that record's
+  // own real timestamp (never an independently-fabricated time).
+  const activityWindowStart = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+  const [recentSales, recentCompletedTasks] = await Promise.all([
+    prisma.sale.findMany({
+      where: { agencyId, saleDate: { gte: activityWindowStart } },
+      select: { id: true, leadId: true, assignedToId: true, saleDate: true },
+      orderBy: { saleDate: 'desc' },
+      take: 60,
+    }),
+    prisma.task.findMany({
+      where: { agencyId, status: 'COMPLETED', completedAt: { gte: activityWindowStart } },
+      select: { id: true, assignedToId: true, completedAt: true },
+      orderBy: { completedAt: 'desc' },
+      take: 40,
+    }),
+  ]);
+  const activityRows = [];
+  for (const sale of recentSales) {
+    activityRows.push({
+      id: uuid(), actorId: sale.assignedToId, actorRole: 'PRODUCER', agencyId,
+      action: 'sale.created', entityType: 'Sale', entityId: sale.id,
+      createdAt: sale.saleDate,
+    });
+    if (sale.leadId) {
+      activityRows.push({
+        id: uuid(), actorId: sale.assignedToId, actorRole: 'PRODUCER', agencyId,
+        action: 'lead.disposition', entityType: 'Lead', entityId: sale.leadId,
+        after: { status: 'SOLD' }, createdAt: sale.saleDate,
+      });
+    }
+  }
+  for (const task of recentCompletedTasks) {
+    activityRows.push({
+      id: uuid(), actorId: task.assignedToId, actorRole: 'PRODUCER', agencyId,
+      action: 'task.completed', entityType: 'Task', entityId: task.id,
+      after: { status: 'COMPLETED' }, createdAt: task.completedAt,
+    });
+  }
+  await createManyChunked(prisma.auditEvent, activityRows);
+
+  // --- Sample Appointments (Main Stage's Appointments widget — the
+  // seeder never created any before this) ---
+  // vendorId is a required FK on Appointment, so only vendor-sourced
+  // leads (never telemarketer transfers, which always have
+  // vendorId: null) are eligible.
+  const appointmentCandidateLeads = await prisma.lead.findMany({
+    where: { agencyId, vendorId: { not: null }, status: { in: ['SOLD', 'APPOINTMENT', 'QUOTED'] } },
+    select: { id: true, vendorId: true, assignedToId: true },
+    orderBy: { receivedAt: 'desc' },
+    take: 20,
+  });
+  const appointmentRows = appointmentCandidateLeads.map((lead, i) => {
+    // Mostly already-resolved (past), a few still upcoming — a working
+    // agency's calendar looks like both, not an empty future or an
+    // all-past history.
+    const isPast = i % 3 !== 0;
+    const startAt = isPast
+      ? new Date(now.getTime() - randomInt(1, 10) * 24 * 60 * 60 * 1000)
+      : new Date(now.getTime() + randomInt(1, 5) * 24 * 60 * 60 * 1000);
+    return {
+      id: uuid(), agencyId, leadId: lead.id, vendorId: lead.vendorId,
+      provider: 'highlevel', providerLocationId: `demo-loc-${agencyId}`, providerCalendarId: `demo-cal-${agencyId}`,
+      providerBookingId: `demo-booking-${uuid()}`, assignedToId: lead.assignedToId,
+      startAt, endAt: new Date(startAt.getTime() + 30 * 60 * 1000),
+      status: isPast
+        ? weightedPick([{ value: 'COMPLETED', weight: 70 }, { value: 'NO_SHOW', weight: 15 }, { value: 'CANCELLED', weight: 15 }])
+        : 'SCHEDULED',
+    };
+  });
+  await createManyChunked(prisma.appointment, appointmentRows);
+
   const blendedCostPerLeadCents = Math.round(
     vendors.reduce((sum, v) => sum + v.costPerLeadCents, 0) / vendors.length,
   );
@@ -1016,6 +1132,8 @@ async function seedRealisticDemoData(agencyId, options = {}) {
       trainingAssignments: trainingAssignmentRows.length,
       trainingLessonCompletions: lessonCompletionRows.length,
       recordStoreSubscriptions: recordStoreSubscriptionRows.length,
+      activityEvents: activityRows.length,
+      appointments: appointmentRows.length,
       ...hr,
     },
   };
