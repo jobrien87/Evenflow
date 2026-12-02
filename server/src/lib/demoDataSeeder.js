@@ -42,17 +42,32 @@ const { deriveLeadType } = require('./leadType');
 const { computeAgencyScore, computeProducerScore, computeTelemarketerScore } = require('./flowScore');
 
 const DEFAULTS = {
-  months: 6,
-  leadsPerDay: 300,
-  transfersPerDay: 27, // a subset of leadsPerDay, not additional
+  // Round 9: Render's Postgres is on the free (1 GB hard cap) plan —
+  // round 8's close-rate increase alone pushed a real reseed over that
+  // limit mid-write (Postgres error 53100, "No space left on device").
+  // The scale below is a substantial cut from round 8's (and the
+  // pre-round-8 baseline's) volume, not just a reversion of round 8's own
+  // increase — the original 6-month/300-leads-a-day scale likely had
+  // little headroom left on a 1 GB database even before round 8 added to
+  // it. See render.yaml for the plan; if Josh wants the fuller scale back,
+  // that needs a paid Postgres plan with real disk, not a seeder change.
+  months: 3,
+  leadsPerDay: 120,
+  transfersPerDay: 11, // a subset of leadsPerDay, not additional — same ~9% share as before
   // Round 8: raised well past a realistic cold-lead close rate on purpose
   // — Josh asked for the agency's Flow Score to grade B or better from
   // real seeded activity, and funnelHealth/conversion (close rate) are
   // the heaviest-weighted components in the whole formula with no way to
   // substitute volume for them. See ARCHETYPES below for the deliberately
   // lower-performing showcase producers that keep the roster honest.
-  transferCloseRate: 0.80,
-  generalCloseRate: 0.70,
+  // Round 9 nudged both down a further few points (compensated by a
+  // higher stillWorkingRate below) — every SOLD lead costs a real
+  // Sale+RevenueEvent+LeadNote(+maybe Task) row, while quoteRate/
+  // contactRate cost nothing extra (just a Lead.status value), so this is
+  // real row-count savings with the agency score re-verified to still
+  // land comfortably in the 80s.
+  transferCloseRate: 0.75,
+  generalCloseRate: 0.65,
   // New in round 8 — an old (resolved) lead that isn't a close no longer
   // has to be a dead end. A real, busy agency always has a standing
   // pipeline of leads that were quoted and are still being worked, not
@@ -60,15 +75,21 @@ const DEFAULTS = {
   // quoteRate/contactRate run meaningfully higher than the raw close
   // rate alone, the same way a real agency's funnel does. Capped so it
   // never pushes an old lead's total resolution odds past 100% alongside
-  // closeRate — see buildLeadBundle.
-  stillWorkingRate: 0.20,
+  // closeRate — see buildLeadBundle. Raised in round 9 to carry more of
+  // quoteRate/contactRate's weight now that closeRate itself is a little
+  // lower.
+  stillWorkingRate: 0.30,
   // Default probability a lead's firstAttemptAt lands under the 60-minute
   // "fast" bar responseSpeed/responsiveness grade against (was a flat
   // uniform 10-240 minutes, which only hit "fast" ~22% of the time).
   // Archetype producers below override this with their own value.
   fastAttemptRate: 0.90,
-  crossSellCount: 4000,
-  winbackCount: 4000,
+  // Round 9: cut 85% — a fixed-size pool that doesn't scale with
+  // months/leadsPerDay at all, so it was untouched by round 8 but is a
+  // real, large, constant row cost (Opportunity + OpportunityEvent +
+  // Customer rows) on its own.
+  crossSellCount: 600,
+  winbackCount: 600,
   opportunityCloseRate: 0.25,
   itemsAverage: 1.5,
   goalTargetItems: 100,
@@ -330,7 +351,15 @@ async function wipeAgencyDemoData(agencyId) {
   await prisma.goal.deleteMany({ where: { agencyId } });
   await prisma.opportunityEvent.deleteMany({ where: { opportunity: { agencyId } } });
   await prisma.opportunity.deleteMany({ where: { agencyId } });
-  if (saleIds.length) await prisma.revenueEvent.deleteMany({ where: { saleId: { in: saleIds } } });
+  // Chunked, not one big `IN (...)` — Postgres caps a prepared statement
+  // at 32,767 bind parameters, and this demo agency can easily have more
+  // Sale rows than that (round 8's since-corrected close-rate defaults
+  // alone produced 40,000+); a single unchunked deleteMany here would
+  // throw P2035 ("too many bind variables") and leave the wipe (hence
+  // the whole reseed) permanently stuck, no matter how much disk exists.
+  for (const batch of chunk(saleIds, 2000)) {
+    if (batch.length) await prisma.revenueEvent.deleteMany({ where: { saleId: { in: batch } } });
+  }
   if (vendorIds.length) {
     await prisma.costEvent.deleteMany({ where: { vendorId: { in: vendorIds } } });
     // A real (non-demo-seeded) agency can already have genuine vendor
@@ -537,9 +566,14 @@ function buildLeadBundle({
     // just same-week win/loss outcomes — this is also the only way
     // quoteRate/contactRate (flowScore.js's AGENCY components) can run
     // meaningfully higher than the raw close rate, same as a real
-    // funnel. stillWorkingRate is capped so it never pushes an old
-    // lead's total resolution odds past 100% alongside closeRate.
-    const effectiveStillWorking = Math.max(0, Math.min(stillWorkingRate, 1 - closeRate));
+    // funnel. Capped to leave at least a small real terminal-unsold
+    // slice (MIN_TERMINAL_UNSOLD) even for a high-closeRate producer —
+    // every real agency genuinely loses a few leads to LOST/NOT_INTERESTED
+    // no matter how good its best producer is; without this floor, a
+    // producer whose closeRate + stillWorkingRate already summed to 100%
+    // would show literally zero lost/not-interested leads, ever.
+    const MIN_TERMINAL_UNSOLD = 0.03;
+    const effectiveStillWorking = Math.max(0, Math.min(stillWorkingRate, 1 - closeRate - MIN_TERMINAL_UNSOLD));
     const roll = Math.random();
     if (roll < closeRate) {
       status = 'SOLD';
