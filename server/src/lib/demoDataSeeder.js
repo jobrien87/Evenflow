@@ -45,10 +45,28 @@ const DEFAULTS = {
   months: 6,
   leadsPerDay: 300,
   transfersPerDay: 27, // a subset of leadsPerDay, not additional
-  transferCloseRate: 0.25,
-  // Josh gave no close rate for the plain vendor-sourced pool — this is my
-  // own reasonable assumption for a colder, lower-intent lead mix.
-  generalCloseRate: 0.09,
+  // Round 8: raised well past a realistic cold-lead close rate on purpose
+  // — Josh asked for the agency's Flow Score to grade B or better from
+  // real seeded activity, and funnelHealth/conversion (close rate) are
+  // the heaviest-weighted components in the whole formula with no way to
+  // substitute volume for them. See ARCHETYPES below for the deliberately
+  // lower-performing showcase producers that keep the roster honest.
+  transferCloseRate: 0.80,
+  generalCloseRate: 0.70,
+  // New in round 8 — an old (resolved) lead that isn't a close no longer
+  // has to be a dead end. A real, busy agency always has a standing
+  // pipeline of leads that were quoted and are still being worked, not
+  // just same-week binary win/loss outcomes — this is also what lets
+  // quoteRate/contactRate run meaningfully higher than the raw close
+  // rate alone, the same way a real agency's funnel does. Capped so it
+  // never pushes an old lead's total resolution odds past 100% alongside
+  // closeRate — see buildLeadBundle.
+  stillWorkingRate: 0.20,
+  // Default probability a lead's firstAttemptAt lands under the 60-minute
+  // "fast" bar responseSpeed/responsiveness grade against (was a flat
+  // uniform 10-240 minutes, which only hit "fast" ~22% of the time).
+  // Archetype producers below override this with their own value.
+  fastAttemptRate: 0.90,
   crossSellCount: 4000,
   winbackCount: 4000,
   opportunityCloseRate: 0.25,
@@ -56,6 +74,48 @@ const DEFAULTS = {
   goalTargetItems: 100,
   vendorAvgCostCents: 525,
 };
+
+// Round 8 — four explicit, named producer archetypes so the demo roster
+// always shows one real producer at each Flow Score grade A through D,
+// with nobody at an F. Assigned to the first min(4, roster size)
+// producers in stable roster order (see assignArchetypes below); any
+// producer beyond the 4th stays on the ordinary 3-tier system (see
+// buildProducerTiers) using the raised baseline defaults above, which on
+// its own already lands comfortably in B-territory.
+//
+// Each archetype's six "controlled" rates are set a few points under its
+// target score, not equal to it — moshpitClaimSpeed is architecturally
+// already ~100% for every producer (assignedAt == receivedAt on every
+// transfer lead, see flowScore.js), so that free, uncontrolled component
+// needs a small offsetting discount elsewhere to land the weighted
+// average on the real target. responsiveness/fastAttemptRate is set a
+// little above the rest so a showcase producer's own general-lead volume
+// doesn't drag the agency-wide pooled responseSpeed average down.
+// volumeWeight is kept modest and close to the ordinary tier system's own
+// scale (developing ~0.03-0.3, mid ~0.3-2.1, high performer ~0.75-4.2 —
+// see buildProducerTiers/buildMonthlyProducerWeights) rather than
+// dominating it — a showcase producer's leads still need to make up only
+// a reasonable share of the pool, not crowd out the ordinary roster and
+// starve whichever few non-archetype producers remain down to a sample
+// too thin for a stable Flow Score grade.
+const ARCHETYPES = [
+  { key: 'star', grade: 'A', closeRate: 0.92, fastAttemptRate: 0.95, taskOnTimeRate: 0.92, oppWinRate: 0.92, attendanceExcusedRate: 0.92, goalThisMonthItems: 92, volumeWeight: 1.2 },
+  { key: 'strong', grade: 'B', closeRate: 0.84, fastAttemptRate: 0.90, taskOnTimeRate: 0.84, oppWinRate: 0.84, attendanceExcusedRate: 0.84, goalThisMonthItems: 84, volumeWeight: 1.2 },
+  { key: 'developing', grade: 'C', closeRate: 0.73, fastAttemptRate: 0.80, taskOnTimeRate: 0.73, oppWinRate: 0.73, attendanceExcusedRate: 0.73, goalThisMonthItems: 73, volumeWeight: 0.6 },
+  { key: 'struggling', grade: 'D', closeRate: 0.63, fastAttemptRate: 0.72, taskOnTimeRate: 0.63, oppWinRate: 0.63, attendanceExcusedRate: 0.63, goalThisMonthItems: 63, volumeWeight: 0.6 },
+];
+
+// producers -> Map<userId, archetype> for the first min(4, producers.length)
+// producers in whatever order loadRoster already returned them (stable —
+// just the roster's own DB order, no shuffle), so a reseed doesn't
+// reassign grades to different people run to run.
+function assignArchetypes(producers) {
+  const map = new Map();
+  for (let i = 0; i < Math.min(ARCHETYPES.length, producers.length); i++) {
+    map.set(producers[i].id, { ...ARCHETYPES[i], user: producers[i] });
+  }
+  return map;
+}
 
 // How many calendar days of lead/customer/cost-event/note/task rows to
 // build in memory before flushing to the database and moving on to the
@@ -220,7 +280,13 @@ async function loadRoster(agencyId) {
   const [owner, managers, producers, tmAssignments] = await Promise.all([
     prisma.user.findFirst({ where: { agencyId, role: 'AGENCY_OWNER' } }),
     prisma.user.findMany({ where: { agencyId, role: 'AGENCY_MANAGER', status: 'ACTIVE' } }),
-    prisma.user.findMany({ where: { agencyId, role: 'PRODUCER', status: 'ACTIVE' } }),
+    // Ordered explicitly — round 8's archetype assignment (assignArchetypes)
+    // takes the first few producers in this exact array order, and an
+    // unordered query's row order isn't guaranteed stable across repeated
+    // reseeds even with unchanged data. createdAt keeps the same real
+    // producer showing the same grade on every future reseed, not a
+    // different one each time.
+    prisma.user.findMany({ where: { agencyId, role: 'PRODUCER', status: 'ACTIVE' }, orderBy: { createdAt: 'asc' } }),
     prisma.telemarketerAssignment.findMany({ where: { agencyId, status: 'ACTIVE' }, include: { telemarketer: true } }),
   ]);
   const telemarketers = tmAssignments.map((a) => a.telemarketer).filter((u) => u && u.status === 'ACTIVE');
@@ -365,8 +431,19 @@ function monthKey(date) {
 // Goal list, not a single static label per producer forever.
 function buildProducerTiers(producers) {
   const shuffled = [...producers].sort(() => Math.random() - 0.5);
+  // Round 8 — a random per-run offset into the 0/1/2 cycle, not always
+  // starting at 0. Plain `i % 3` guarantees index 0 lands on tier 0
+  // (developing, the thinnest-volume tier) every single time — harmless
+  // for a large roster (every tier still gets covered somewhere), but a
+  // roster with only 1-2 non-archetype producers left (the rest having
+  // become round 8's named archetypes) would then ALWAYS land its lone
+  // remaining producer on the thinnest tier, risking a sample too small
+  // for a stable Flow Score grade. The offset keeps the same even
+  // cycling for a large roster while giving a small one a fair, varying
+  // shot at any tier.
+  const tierOffset = randomInt(0, 2);
   return shuffled.map((p, i) => {
-    const tier = i % 3;
+    const tier = (i + tierOffset) % 3;
     // A wide spread on purpose: a busy, 300-lead/day agency realistically
     // has a big gap between a still-ramping producer and a star performer
     // — the bottom tier is deliberately thin-shared so it lands under the
@@ -394,6 +471,35 @@ function buildMonthlyProducerWeights(producerTiers, start, now) {
   return map;
 }
 
+// Round 8 — merges the ordinary tier-based weighting above with a fixed
+// weight per archetype producer (see ARCHETYPES' volumeWeight), used only
+// for picking who a LEAD goes to (never for Opportunities — see
+// buildOpportunityBatch, which deliberately keeps using the baseline-only
+// map so an archetype's crossSellFollowThrough stays exactly what the
+// dedicated top-up step gives it). Archetypes keep their normal weight in
+// every month, current one included — zeroing it out for just the
+// current month was tried and reverted: with few or no non-archetype
+// producers on the roster, that would dump the ENTIRE current month's
+// volume onto whichever handful remained, most of it leads too recent to
+// have resolved yet (the seeder's own 2-day isOld floor), crushing their
+// conversion rate purely from recency, nothing to do with their real
+// close rate. The deterministic goal top-up below only ever adds the
+// shortfall against an archetype's exact target, so a small organic head
+// start from their normal current-month share is harmless.
+function buildCombinedMonthlyWeights(baselineWeights, archetypeMap, start, now) {
+  const map = new Map();
+  const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
+  const last = new Date(now.getFullYear(), now.getMonth(), 1);
+  const archetypeEntries = [...archetypeMap.values()].map((archetype) => ({ value: archetype.user, weight: archetype.volumeWeight }));
+  while (cursor.getTime() <= last.getTime()) {
+    const key = monthKey(cursor);
+    const baseline = baselineWeights.get(key) || [];
+    map.set(key, [...baseline, ...archetypeEntries]);
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  return map;
+}
+
 function pickProducerForDate(monthlyWeights, date) {
   return weightedPick(monthlyWeights.get(monthKey(date)));
 }
@@ -404,8 +510,8 @@ function pickProducerForDate(monthlyWeights, date) {
 // what its close rate is. Pushes everything into the caller's shared
 // per-flush-chunk arrays; returns nothing.
 function buildLeadBundle({
-  agencyId, day, now, isOld, closeRate, zipTiers, producer, product, vendor, tm, roster,
-  buckets,
+  agencyId, day, now, isOld, closeRate, stillWorkingRate, fastAttemptRate, zipTiers, producer, product, vendor, tm, roster,
+  buckets, skipTasks,
 }) {
   const { firstName, lastName } = demoName();
   const customerId = uuid();
@@ -425,9 +531,21 @@ function buildLeadBundle({
   let status;
   let isSold = false;
   if (isOld) {
-    if (Math.random() < closeRate) {
+    // Round 8 — a three-way split, not a binary SOLD-vs-terminal one. A
+    // real, busy agency always has a standing population of leads that
+    // were quoted/appointed/followed-up and are still being worked, not
+    // just same-week win/loss outcomes — this is also the only way
+    // quoteRate/contactRate (flowScore.js's AGENCY components) can run
+    // meaningfully higher than the raw close rate, same as a real
+    // funnel. stillWorkingRate is capped so it never pushes an old
+    // lead's total resolution odds past 100% alongside closeRate.
+    const effectiveStillWorking = Math.max(0, Math.min(stillWorkingRate, 1 - closeRate));
+    const roll = Math.random();
+    if (roll < closeRate) {
       status = 'SOLD';
       isSold = true;
+    } else if (roll < closeRate + effectiveStillWorking) {
+      status = weightedPick([{ value: 'QUOTED', weight: 40 }, { value: 'FOLLOW_UP', weight: 35 }, { value: 'APPOINTMENT', weight: 25 }]);
     } else if (isTransfer) {
       status = weightedPick([{ value: 'LOST', weight: 50 }, { value: 'NOT_INTERESTED', weight: 40 }, { value: 'BAD_CONTACT', weight: 10 }]);
     } else {
@@ -456,7 +574,15 @@ function buildLeadBundle({
   let firstAttemptAt = null;
   let firstContactAt = null;
   if (status !== 'NEW') {
-    firstAttemptAt = new Date(receivedAt.getTime() + randomInt(10, 240) * 60 * 1000);
+    // Round 8 — biased toward "fast" (under the 60-minute bar
+    // responseSpeed/responsiveness grade against) at fastAttemptRate,
+    // instead of a flat uniform 10-240 minutes (which only landed under
+    // 60 minutes ~22% of the time regardless of how the rest of the demo
+    // performed).
+    const isFast = Math.random() < fastAttemptRate;
+    firstAttemptAt = isFast
+      ? new Date(receivedAt.getTime() + randomInt(5, 55) * 60 * 1000)
+      : new Date(receivedAt.getTime() + randomInt(65, 240) * 60 * 1000);
     const reallyContacted = CONTACTED_LIKE_STATUSES.has(status)
       || (TERMINAL_UNSOLD_STATUSES.has(status) && Math.random() < 0.55);
     if (reallyContacted) {
@@ -489,7 +615,13 @@ function buildLeadBundle({
   // right now, not just historically.
   if (status === 'SOLD') {
     buckets.leadNotes.push({ id: uuid(), leadId, authorId: producer.id, content: randomChoice(SOLD_NOTES), createdAt: new Date(Math.min(receivedAt.getTime() + randomInt(0, 2) * 24 * 60 * 60 * 1000, now.getTime())) });
-    if (Math.random() < 0.3) {
+    // skipTasks — round 8's archetype producers get their
+    // pipelineDiscipline rate from a dedicated, exact deterministic batch
+    // (see the "archetype top-up" step) instead of this organic,
+    // currently-uncontrolled task generation, so their Flow Score grade
+    // isn't diluted by chance. Notes are unaffected — they feed no Flow
+    // Score component.
+    if (!skipTasks && Math.random() < 0.3) {
       const dueAt = new Date(receivedAt.getTime() + randomInt(5, 10) * 24 * 60 * 60 * 1000);
       buckets.tasks.push({
         id: uuid(), agencyId, leadId, type: 'FOLLOW_UP', title: `Send renewal reminder — ${firstName} ${lastName}`,
@@ -507,7 +639,7 @@ function buildLeadBundle({
     if (Math.random() < 0.7) {
       buckets.leadNotes.push({ id: uuid(), leadId, authorId: producer.id, content: randomChoice(WORKING_NOTES), createdAt: new Date(receivedAt.getTime() + randomInt(0, 2) * 24 * 60 * 60 * 1000) });
     }
-    if (Math.random() < 0.6) {
+    if (!skipTasks && Math.random() < 0.6) {
       // Mostly due hours-to-days out (not yet due), with a small realistic
       // slice already overdue — not a near-even split. Every one of these
       // tasks is built at the same `now`, so an even day-level spread
@@ -549,9 +681,41 @@ async function seedRealisticDemoData(agencyId, options = {}) {
 
   const vendors = await createVendors(agencyId);
   const vendorWeights = vendors.map((v) => ({ value: v, weight: 1 })); // equal volume share
-  const producerTiers = buildProducerTiers(roster.producers);
-  const monthlyProducerWeights = buildMonthlyProducerWeights(producerTiers, start, now);
+
+  // Round 8 — up to 4 named archetype producers (see ARCHETYPES) get their
+  // own controlled close rate / fast-attempt rate and are excluded from
+  // the ordinary tier lottery and from Opportunity assignment entirely
+  // (their crossSellFollowThrough comes from the dedicated top-up step
+  // below instead); every other producer keeps the existing 3-tier system
+  // unchanged, just against the raised baseline defaults above.
+  const archetypeMap = assignArchetypes(roster.producers);
+  const nonArchetypeProducers = roster.producers.filter((p) => !archetypeMap.has(p.id));
+  const producerTiers = buildProducerTiers(nonArchetypeProducers);
+  // Used for Opportunities and for anything else that must never land on
+  // an archetype producer.
+  const baselineMonthlyWeights = buildMonthlyProducerWeights(producerTiers, start, now);
+  // Used for Leads — baseline producers plus archetype producers at their
+  // own fixed volume share (zeroed for the current month; see
+  // buildCombinedMonthlyWeights).
+  const monthlyProducerWeights = buildCombinedMonthlyWeights(baselineMonthlyWeights, archetypeMap, start, now);
   const zipTiers = GA_ZIP_TIERS;
+
+  // Looks up a picked producer's own controlled rates when they're an
+  // archetype, else the ordinary global defaults passed in.
+  function producerParams(producer, defaultCloseRate) {
+    const archetype = archetypeMap.get(producer.id);
+    if (!archetype) return { closeRate: defaultCloseRate, fastAttemptRate: cfg.fastAttemptRate, skipTasks: false };
+    return { closeRate: archetype.closeRate, fastAttemptRate: archetype.fastAttemptRate, skipTasks: true };
+  }
+
+  // Edge case: every producer on the roster is an archetype (roster size
+  // <= 4) — there's no non-archetype producer left to pick for an
+  // Opportunity. Falling back to the archetype-inclusive weights would
+  // dilute their exact crossSellFollowThrough with organic noise (it
+  // would dominate the dedicated top-up batch by volume), so instead the
+  // organic pool falls back to the agency owner in that one unusual
+  // roster shape — never an archetype producer.
+  const opportunityWeights = nonArchetypeProducers.length > 0 ? baselineMonthlyWeights : null;
 
   const soldLeadSaleInputs = []; // { leadId, customerId, assignedToId, productFamily, receivedAt, zip } — kept across the whole run, tiny per-entry
 
@@ -582,20 +746,22 @@ async function seedRealisticDemoData(agencyId, options = {}) {
 
       const generalToday = cfg.leadsPerDay - cfg.transfersPerDay;
       for (let i = 0; i < generalToday; i++) {
+        const producer = pickProducerForDate(monthlyProducerWeights, day);
+        const params = producerParams(producer, cfg.generalCloseRate);
         buildLeadBundle({
-          agencyId, day, now, isOld, closeRate: cfg.generalCloseRate, zipTiers,
-          producer: pickProducerForDate(monthlyProducerWeights, day),
-          product: randomChoice(PRODUCTS), vendor: weightedPick(vendorWeights), tm: null, roster, buckets,
+          agencyId, day, now, isOld, closeRate: params.closeRate, stillWorkingRate: cfg.stillWorkingRate, fastAttemptRate: params.fastAttemptRate, zipTiers,
+          producer, product: randomChoice(PRODUCTS), vendor: weightedPick(vendorWeights), tm: null, roster, buckets, skipTasks: params.skipTasks,
         });
         generalCount++;
       }
 
       if (roster.telemarketers.length > 0) {
         for (let i = 0; i < cfg.transfersPerDay; i++) {
+          const producer = pickProducerForDate(monthlyProducerWeights, day);
+          const params = producerParams(producer, cfg.transferCloseRate);
           buildLeadBundle({
-            agencyId, day, now, isOld, closeRate: cfg.transferCloseRate, zipTiers,
-            producer: pickProducerForDate(monthlyProducerWeights, day),
-            product: randomChoice(PRODUCTS), vendor: null, tm: roster.telemarketers[i % roster.telemarketers.length], roster, buckets,
+            agencyId, day, now, isOld, closeRate: params.closeRate, stillWorkingRate: cfg.stillWorkingRate, fastAttemptRate: params.fastAttemptRate, zipTiers,
+            producer, product: randomChoice(PRODUCTS), vendor: null, tm: roster.telemarketers[i % roster.telemarketers.length], roster, buckets, skipTasks: params.skipTasks,
           });
           transferCount++;
         }
@@ -671,7 +837,7 @@ async function seedRealisticDemoData(agencyId, options = {}) {
   }
 
   function buildSaleAndRevenue(input) {
-    const items = randomItems();
+    const items = input.itemsOverride ?? randomItems();
     const premiumCents = randomPremiumCents(input.productFamily);
     // Same tightened lag as the isOld threshold above — a sale can close
     // same-day to 2 days after intake (realistic; not every sale takes a
@@ -725,7 +891,13 @@ async function seedRealisticDemoData(agencyId, options = {}) {
       // future relative to "now".
       const latestCreatedAt = now.getTime() - 6 * 24 * 60 * 60 * 1000;
       const createdAt = new Date(start.getTime() + Math.random() * (latestCreatedAt - start.getTime()));
-      const producer = pickProducerForDate(monthlyProducerWeights, createdAt);
+      // Baseline-only — an archetype producer's crossSellFollowThrough
+      // comes from the dedicated, exact top-up step below instead, so
+      // organic opportunity assignment must never land on them. Falls
+      // back to the agency owner in the rare all-archetype-roster edge
+      // case (see opportunityWeights above) — never an archetype producer.
+      const producer = opportunityWeights ? pickProducerForDate(opportunityWeights, createdAt) : roster.owner;
+      const producerId = producer ? producer.id : null;
       const { firstName, lastName } = demoName();
       const customerId = uuid();
       const id = uuid();
@@ -756,16 +928,16 @@ async function seedRealisticDemoData(agencyId, options = {}) {
       opportunityCustomers.push({ id: customerId, firstName, lastName, zip, state: 'GA' });
       opportunityRows.push({
         id, agencyId, customerId, type, status, product, previousProduct, previousPremiumCents,
-        lostAt, lostReason, reason, priorityScore: randomInt(10, 60), assignedToId: producer.id,
+        lostAt, lostReason, reason, priorityScore: randomInt(10, 60), assignedToId: producerId,
         wonPremiumCents: isWon ? randomPremiumCents(randomChoice(PRODUCTS)) : null,
-        createdById: producer.id, createdAt, updatedAt: createdAt,
+        createdById: producerId, createdAt, updatedAt: createdAt,
       });
-      opportunityEventRows.push({ id: uuid(), opportunityId: id, toStatus: 'OPEN', actorId: producer.id, reason: 'Created', createdAt });
+      opportunityEventRows.push({ id: uuid(), opportunityId: id, toStatus: 'OPEN', actorId: producerId, reason: 'Created', createdAt });
       if (status !== 'OPEN') {
-        opportunityEventRows.push({ id: uuid(), opportunityId: id, fromStatus: 'OPEN', toStatus: status, actorId: producer.id, reason: isWon ? 'Won' : 'Updated', createdAt: new Date(createdAt.getTime() + randomInt(1, 20) * 24 * 60 * 60 * 1000) });
+        opportunityEventRows.push({ id: uuid(), opportunityId: id, fromStatus: 'OPEN', toStatus: status, actorId: producerId, reason: isWon ? 'Won' : 'Updated', createdAt: new Date(createdAt.getTime() + randomInt(1, 20) * 24 * 60 * 60 * 1000) });
       }
       if (isWon) {
-        wonOpportunities.push({ leadId: null, customerId, assignedToId: producer.id, productFamily: randomChoice(PRODUCTS), receivedAt: createdAt, zip });
+        wonOpportunities.push({ leadId: null, customerId, assignedToId: producerId, productFamily: randomChoice(PRODUCTS), receivedAt: createdAt, zip });
       }
     }
   }
@@ -780,6 +952,101 @@ async function seedRealisticDemoData(agencyId, options = {}) {
   for (const input of wonOpportunities) buildSaleAndRevenue(input);
   await createManyChunked(prisma.sale, saleRows);
   await createManyChunked(prisma.revenueEvent, revenueRows);
+  saleRows.length = 0;
+  revenueRows.length = 0;
+
+  // --- Round 8: deterministic top-up for archetype producers ---
+  // closeRate/fastAttemptRate already shaped their organic leads above;
+  // this step controls the three components that have no existing lever
+  // (pipelineDiscipline, crossSellFollowThrough, this month's goal
+  // actual) with EXACT counts instead of leaving them to random sampling,
+  // so each archetype producer's Flow Score grade isn't left to chance.
+  // They were excluded from the organic Opportunity pool and from Task
+  // creation in buildLeadBundle above (skipTasks) specifically so this
+  // step is the only source of either for them.
+  const ARCHETYPE_TASK_BATCH = 40;
+  const ARCHETYPE_OPPORTUNITY_BATCH = 20;
+  const archetypeTopUpCustomers = [];
+  const archetypeTaskRows = [];
+  const archetypeOpportunityRows = [];
+  const archetypeOpportunityEventRows = [];
+
+  for (const [producerId, archetype] of archetypeMap) {
+    // Tasks — exact on-time fraction among "decided" tasks. dueAt is
+    // always a few days to a couple of months in the past, so every one
+    // of these is already decided (flowScore.js's decidedTasks filter)
+    // the moment it's seeded, no waiting on real time to pass.
+    const onTimeCount = Math.round(ARCHETYPE_TASK_BATCH * archetype.taskOnTimeRate);
+    for (let i = 0; i < ARCHETYPE_TASK_BATCH; i++) {
+      const dueAt = new Date(now.getTime() - randomInt(5, 150) * 24 * 60 * 60 * 1000);
+      archetypeTaskRows.push(i < onTimeCount
+        ? {
+            id: uuid(), agencyId, type: 'FOLLOW_UP', title: 'Follow-up task', status: 'COMPLETED', priority: 0,
+            assignedToId: producerId, createdById: producerId, dueAt,
+            completedAt: new Date(dueAt.getTime() - randomInt(1, 6) * 60 * 60 * 1000),
+          }
+        : {
+            id: uuid(), agencyId, type: 'FOLLOW_UP', title: 'Follow-up task', status: 'OPEN', priority: randomInt(0, 2),
+            assignedToId: producerId, createdById: producerId, dueAt,
+          });
+    }
+
+    // Opportunities — exact WON-among-resolved fraction. Dated well
+    // outside the current calendar month so a WON one's matching sale
+    // (below) never bleeds into the goal top-up's own exact count.
+    const wonCount = Math.round(ARCHETYPE_OPPORTUNITY_BATCH * archetype.oppWinRate);
+    for (let i = 0; i < ARCHETYPE_OPPORTUNITY_BATCH; i++) {
+      const isWon = i < wonCount;
+      const { firstName, lastName } = demoName();
+      const customerId = uuid();
+      const zip = weightedPick(zipTiers.map((t) => ({ value: t.zip, weight: t.weight })));
+      const createdAt = new Date(now.getTime() - randomInt(35, 150) * 24 * 60 * 60 * 1000);
+      const have = randomChoice(CROSS_SELL_PRODUCTS);
+      const product = randomChoice(CROSS_SELL_PRODUCTS.filter((p) => p !== have));
+      const id = uuid();
+      const status = isWon ? 'WON' : randomChoice(['DECLINED', 'INELIGIBLE']);
+      archetypeTopUpCustomers.push({ id: customerId, firstName, lastName, zip, state: 'GA' });
+      archetypeOpportunityRows.push({
+        id, agencyId, customerId, type: 'CROSS_SELL', status, product, previousProduct: null, previousPremiumCents: null,
+        lostAt: null, lostReason: null, reason: `Has ${have}, does not have ${product}`, priorityScore: randomInt(10, 60),
+        assignedToId: producerId, wonPremiumCents: isWon ? randomPremiumCents(randomChoice(PRODUCTS)) : null,
+        createdById: producerId, createdAt, updatedAt: createdAt,
+      });
+      archetypeOpportunityEventRows.push({ id: uuid(), opportunityId: id, toStatus: 'OPEN', actorId: producerId, reason: 'Created', createdAt });
+      archetypeOpportunityEventRows.push({ id: uuid(), opportunityId: id, fromStatus: 'OPEN', toStatus: status, actorId: producerId, reason: isWon ? 'Won' : 'Updated', createdAt: new Date(createdAt.getTime() + randomInt(1, 20) * 24 * 60 * 60 * 1000) });
+      if (isWon) {
+        buildSaleAndRevenue({ leadId: null, customerId, assignedToId: producerId, productFamily: randomChoice(PRODUCTS), receivedAt: createdAt, zip });
+      }
+    }
+
+    // This month's goal actual — exact items, topped up by whatever
+    // shortfall remains against the target. Archetype producers do get a
+    // normal (small) organic share of the current month's volume (see
+    // buildCombinedMonthlyWeights) and the WON-opportunity sales above
+    // are always dated outside it, so this is usually adding most of the
+    // target from scratch, with a modest, harmless organic head start.
+    const currentMonthKey = `${producerId}:${now.getFullYear()}-${now.getMonth()}`;
+    const alreadyAccrued = itemsByProducerMonth.get(currentMonthKey) || 0;
+    const needed = archetype.goalThisMonthItems - alreadyAccrued;
+    if (needed > 0) {
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      for (let i = 0; i < needed; i++) {
+        const { firstName, lastName } = demoName();
+        const customerId = uuid();
+        const zip = weightedPick(zipTiers.map((t) => ({ value: t.zip, weight: t.weight })));
+        archetypeTopUpCustomers.push({ id: customerId, firstName, lastName, zip, state: 'GA' });
+        const receivedAt = new Date(monthStart.getTime() + Math.random() * Math.max(1, now.getTime() - monthStart.getTime()));
+        buildSaleAndRevenue({ leadId: null, customerId, assignedToId: producerId, productFamily: randomChoice(PRODUCTS), receivedAt, zip, itemsOverride: 1 });
+      }
+    }
+  }
+  await createManyChunked(prisma.customer, archetypeTopUpCustomers);
+  await createManyChunked(prisma.task, archetypeTaskRows);
+  await createManyChunked(prisma.opportunity, archetypeOpportunityRows);
+  await createManyChunked(prisma.opportunityEvent, archetypeOpportunityEventRows);
+  await createManyChunked(prisma.sale, saleRows);
+  await createManyChunked(prisma.revenueEvent, revenueRows);
+  taskCount += archetypeTaskRows.length;
 
   // --- Per-producer monthly "items" goals ---
   const goalRows = [];
@@ -922,7 +1189,7 @@ async function seedRealisticDemoData(agencyId, options = {}) {
   await createManyChunked(prisma.breakRoomHighScore, highScoreRows);
 
   // --- Backstage HR: departments, positions, employee profiles, shifts, leave ---
-  const hr = await seedBackstageHr({ agencyId, agency, roster, start, now, totalDays, clockEntriesByUser, ptoRows });
+  const hr = await seedBackstageHr({ agencyId, agency, roster, start, now, totalDays, clockEntriesByUser, ptoRows, archetypeMap });
 
   // --- Training/Drills progress for producers ---
   // TrainingCourse/TrainingLesson are platform-wide content (no agencyId
@@ -1145,7 +1412,7 @@ async function seedRealisticDemoData(agencyId, options = {}) {
 // look exactly as lived-in. Runs once per reseed (not per lead-day), so
 // row counts here are small (roughly roster size, not lead volume) and
 // it's safe to build this in a single pass.
-async function seedBackstageHr({ agencyId, agency, roster, start, now, totalDays, clockEntriesByUser, ptoRows }) {
+async function seedBackstageHr({ agencyId, agency, roster, start, now, totalDays, clockEntriesByUser, ptoRows, archetypeMap }) {
   const legalEmployer = await prisma.hrLegalEmployer.create({
     data: { agencyId, legalName: `${agency.name} LLC`, jurisdictionCountry: 'US', jurisdictionRegion: 'GA' },
   });
@@ -1229,7 +1496,11 @@ async function seedBackstageHr({ agencyId, agency, roster, start, now, totalDays
         workDate, startAt: entry.clockInAt, endAt, status: 'SCHEDULED',
         createdById: roster.owner ? roster.owner.id : user.id, createdAt: entry.clockInAt,
       });
-      if (Math.random() < 0.03) {
+      // Round 8 — an archetype producer's attendanceCompliance comes from
+      // the dedicated, exact top-up batch below instead of this organic,
+      // sparse 3% roll, so their Flow Score grade isn't left to a handful
+      // of random samples.
+      if (!archetypeMap.has(user.id) && Math.random() < 0.03) {
         const exceptionType = randomChoice(EXCEPTION_TYPES);
         const resolved = Math.random() < 0.7;
         attendanceExceptionRows.push({
@@ -1241,6 +1512,26 @@ async function seedBackstageHr({ agencyId, agency, roster, start, now, totalDays
           reviewNote: resolved ? 'Reviewed — one-off, no pattern.' : null,
         });
       }
+    }
+  }
+
+  // Deterministic attendance-exception batch for archetype producers —
+  // exact excused-among-resolved fraction, same reasoning as the Task/
+  // Opportunity top-up in seedRealisticDemoData above.
+  const ARCHETYPE_ATTENDANCE_BATCH = 10;
+  for (const [userId, archetype] of archetypeMap) {
+    const employee = employeeByUserId.get(userId);
+    if (!employee) continue;
+    const excusedCount = Math.round(ARCHETYPE_ATTENDANCE_BATCH * archetype.attendanceExcusedRate);
+    for (let i = 0; i < ARCHETYPE_ATTENDANCE_BATCH; i++) {
+      const detectedAt = new Date(now.getTime() - randomInt(5, 150) * 24 * 60 * 60 * 1000);
+      attendanceExceptionRows.push({
+        id: uuid(), employeeProfileId: employee.id, agencyId, exceptionType: randomChoice(EXCEPTION_TYPES),
+        detectedAt, status: i < excusedCount ? 'RESOLVED_EXCUSED' : 'RESOLVED_UNEXCUSED',
+        reviewedById: roster.owner ? roster.owner.id : null,
+        reviewedAt: new Date(detectedAt.getTime() + 2 * 24 * 60 * 60 * 1000),
+        reviewNote: 'Reviewed — one-off, no pattern.',
+      });
     }
   }
   await createManyChunked(prisma.hrShiftAssignment, shiftRows);

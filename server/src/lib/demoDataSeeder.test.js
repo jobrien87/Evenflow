@@ -20,6 +20,7 @@ const bcrypt = require('bcryptjs');
 const { prisma } = require('./db');
 const { seedRealisticDemoData, wipeAgencyDemoData } = require('./demoDataSeeder');
 const { computeGoalActual } = require('./runningReport');
+const { computeAgencyScore, computeProducerScore, scoreToGrade } = require('./flowScore');
 
 const suffix = Date.now();
 const SMALL = { months: 1, leadsPerDay: 20, transfersPerDay: 3, crossSellCount: 30, winbackCount: 30 };
@@ -43,6 +44,22 @@ after(async () => {
   await prisma.agencySubscription.deleteMany({ where: { agencyId } });
   await prisma.user.deleteMany({ where: { id: { in: userIds } } });
   await prisma.agency.delete({ where: { id: agencyId } });
+
+  // Round 8's own throwaway grade-verification agency — cleaned up here,
+  // before the shared trainingCourse/trainingLesson delete below, since
+  // its seeding run also assigns TrainingAssignment/LessonCompletion rows
+  // against that same platform-wide course (TrainingCourse has no
+  // agencyId to scope it by) and those must be gone first or the
+  // trainingLesson delete just below FK-fails against them.
+  if (r8Agency) {
+    await wipeAgencyDemoData(r8Agency.id);
+    await prisma.auditEvent.deleteMany({ where: { agencyId: r8Agency.id } });
+    const r8UserIds = [r8Owner.id, ...r8Producers.map((p) => p.id)];
+    await prisma.agencySubscription.deleteMany({ where: { agencyId: r8Agency.id } });
+    await prisma.user.deleteMany({ where: { id: { in: r8UserIds } } });
+    await prisma.agency.delete({ where: { id: r8Agency.id } });
+  }
+
   // TrainingCourse/TrainingLesson are platform-wide (no agencyId), so
   // wipeAgencyDemoData never touches them — this fixture is this test
   // file's own to clean up. Any TrainingAssignment/LessonCompletion the
@@ -123,10 +140,16 @@ test('seedRealisticDemoData: every won-opportunity Sale also carries a real GA z
   }
 });
 
-test('seedRealisticDemoData: Cross-Sell/Winback Opportunity counts match the request, and every WON one has a real matching Sale', async () => {
+test("seedRealisticDemoData: Cross-Sell/Winback Opportunity counts match the request (plus round 8's per-archetype top-up), and every WON one has a real matching Sale", async () => {
   const crossSell = await prisma.opportunity.findMany({ where: { agencyId: agency.id, type: 'CROSS_SELL' } });
   const winback = await prisma.opportunity.findMany({ where: { agencyId: agency.id, type: 'WINBACK' } });
-  assert.equal(crossSell.length, SMALL.crossSellCount);
+  // Round 8's deterministic archetype top-up adds its own small,
+  // exact-WON-rate CROSS_SELL batch per archetype producer (up to the
+  // first 4 producers) on top of the requested crossSellCount — see
+  // ARCHETYPE_OPPORTUNITY_BATCH in demoDataSeeder.js.
+  const ARCHETYPE_OPPORTUNITY_BATCH = 20;
+  const archetypeCount = Math.min(4, producers.length);
+  assert.equal(crossSell.length, SMALL.crossSellCount + archetypeCount * ARCHETYPE_OPPORTUNITY_BATCH);
   assert.equal(winback.length, SMALL.winbackCount);
 
   for (const opp of [...crossSell, ...winback]) {
@@ -254,7 +277,11 @@ test('seedRealisticDemoData: worked leads carry real notes, and the live pipelin
 
   const openTasks = await prisma.task.count({ where: { agencyId: agency.id, status: 'OPEN' } });
   assert.ok(openTasks > 0, 'the live pipeline should have at least one open follow-up task');
-  const openTaskLeads = await prisma.task.findMany({ where: { agencyId: agency.id, status: 'OPEN' }, select: { leadId: true } });
+  // Round 8's deterministic archetype top-up batch creates its own
+  // standalone tasks (leadId: null — see demoDataSeeder.js) to control
+  // pipelineDiscipline exactly, independent of any real lead's status;
+  // only lead-linked tasks are checked against their lead's status here.
+  const openTaskLeads = await prisma.task.findMany({ where: { agencyId: agency.id, status: 'OPEN', leadId: { not: null } }, select: { leadId: true } });
   for (const t of openTaskLeads) {
     const lead = await prisma.lead.findUnique({ where: { id: t.leadId } });
     assert.ok(['CONTACTED', 'QUOTED', 'FOLLOW_UP', 'APPOINTMENT', 'NEW'].includes(lead.status), 'an open follow-up task must only sit on a still-in-progress lead');
@@ -452,4 +479,50 @@ test('seedRealisticDemoData: zero producers is a safe no-op', async () => {
   const result = await seedRealisticDemoData(soloAgency.id, SMALL);
   assert.deepEqual(result, { seeded: false, reason: 'NO_PRODUCERS' });
   await prisma.agency.delete({ where: { id: soloAgency.id } });
+});
+
+// Round 8: the agency Flow Score must grade B or better, and the roster
+// must show one real producer at each of A/B/C/D with nobody at an F —
+// verified against the real, unmodified computeAgencyScore/
+// computeProducerScore/scoreToGrade, not hand-derived. Uses its own
+// throwaway 5-producer agency (4 archetypes + 1 ordinary baseline
+// producer, to also exercise that the baseline producer never gets
+// diluted into/by the archetypes' dedicated top-up data) rather than the
+// shared 3-producer fixture above, since 4 distinct grades need at least
+// 4 producers to exist at all.
+let r8Agency;
+let r8Owner;
+let r8Producers;
+const R8_SCALE = { months: 2, leadsPerDay: 80, transfersPerDay: 10, crossSellCount: 300, winbackCount: 300 };
+
+test('round 8 setup: a throwaway 5-producer agency for Flow Score grade verification', async () => {
+  r8Agency = await prisma.agency.create({ data: { name: `Round8 Grade Test Agency ${suffix}`, status: 'ACTIVE', isDemo: true } });
+  const passwordHash = await bcrypt.hash('password123', 12);
+  r8Owner = await prisma.user.create({ data: { email: `r8-owner-${suffix}@test.local`, firstName: 'R8', lastName: 'Owner', role: 'AGENCY_OWNER', agencyId: r8Agency.id, status: 'ACTIVE', passwordHash } });
+  r8Producers = await Promise.all([1, 2, 3, 4, 5].map((i) =>
+    prisma.user.create({ data: { email: `r8-p${i}-${suffix}@test.local`, firstName: 'R8', lastName: `Producer${i}`, role: 'PRODUCER', agencyId: r8Agency.id, status: 'ACTIVE', passwordHash } })
+  ));
+  await seedRealisticDemoData(r8Agency.id, R8_SCALE);
+  assert.ok(r8Agency.id);
+});
+
+test('round 8: the agency Flow Score grades B or better', async () => {
+  const snapshot = await computeAgencyScore(r8Agency.id);
+  assert.ok(snapshot, 'the agency must have a real computable Flow Score, not "no data yet"');
+  const grade = scoreToGrade(snapshot.score);
+  assert.ok(['A', 'B'].includes(grade), `agency grade must be B or better, got ${grade} (score ${snapshot.score})`);
+});
+
+test('round 8: the roster shows one producer at each of A/B/C/D, and nobody grades F', async () => {
+  const grades = [];
+  for (const p of r8Producers) {
+    const snapshot = await computeProducerScore(p.id);
+    assert.ok(snapshot, `${p.lastName} must have a real computable Flow Score`);
+    const grade = scoreToGrade(snapshot.score);
+    assert.notEqual(grade, 'F', `${p.lastName} must never grade F (score ${snapshot.score})`);
+    grades.push(grade);
+  }
+  for (const required of ['A', 'B', 'C', 'D']) {
+    assert.ok(grades.includes(required), `at least one producer must grade ${required} — got [${grades.join(', ')}]`);
+  }
 });
