@@ -50,6 +50,8 @@ const productUpdatesRoutes = require('./routes/productUpdates');
 const callIntelligenceAdminRoutes = require('./routes/callIntelligenceAdmin');
 const callIntelligenceAgencyRoutes = require('./routes/callIntelligenceAgency');
 const privacyAdminRoutes = require('./routes/privacyAdmin');
+const callIntelligenceDevicePairingRoutes = require('./routes/callIntelligenceDevicePairing');
+const extensionCaptureRoutes = require('./routes/extensionCapture');
 
 const app = express();
 
@@ -106,6 +108,8 @@ app.use('/api/product-updates', productUpdatesRoutes);
 app.use('/api/call-intelligence/admin', callIntelligenceAdminRoutes);
 app.use('/api/call-intelligence/agency', callIntelligenceAgencyRoutes);
 app.use('/api/privacy-admin', privacyAdminRoutes);
+app.use('/api/call-intelligence/devices', callIntelligenceDevicePairingRoutes);
+app.use('/api/extension', extensionCaptureRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/calls', callRoutes);
 app.use('/api/billing', billingRoutes);

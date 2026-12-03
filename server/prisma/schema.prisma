@@ -3897,7 +3897,12 @@ model ExtensionDevice {
   user                 User                                @relation(fields: [userId], references: [id])
   authorizationId      String
   authorization        AgencyCallIntelligenceAuthorization @relation(fields: [authorizationId], references: [id])
-  deviceFingerprint    String                              @unique
+  // Null until the extension actually redeems a pairing code (Phase 4) —
+  // a pairing-code row is created before any browser/extension install
+  // is known, so the real fingerprint can't be required at creation
+  // time. Postgres treats multiple NULLs as distinct under a unique
+  // constraint, so several PENDING_PAIRING rows can coexist safely.
+  deviceFingerprint    String?                             @unique
   extensionVersion     String?
   status               ExtensionDeviceStatus               @default(PENDING_PAIRING)
   pairedAt             DateTime?
@@ -3908,6 +3913,16 @@ model ExtensionDevice {
   // reasoning as User.mfaBackupCodes.
   pairingCodeHash      String?
   pairingCodeExpiresAt DateTime?
+  // The device's persistent bearer credential, issued once at successful
+  // pairing-code redemption — same prefix+secretHash pattern as
+  // lib/vendorAuth.js's VendorCredential (fast indexed lookup by prefix,
+  // the raw secret never stored, only its hash). This is what every
+  // subsequent extension API call authenticates with instead of a
+  // session cookie (an extension's background/offscreen context has no
+  // access to the webapp's session cookie at all). See
+  // lib/extensionDeviceAuth.js and middleware/extensionDeviceAuth.js.
+  credentialPrefix     String?                             @unique
+  credentialSecretHash String?
   createdAt            DateTime                            @default(now())
 
   @@index([userId])

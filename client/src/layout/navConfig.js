@@ -22,6 +22,7 @@ export const NAV_BY_ROLE = {
     { label: 'Goals', to: '/producer/goals', icon: 'flag', dataTour: 'nav-goals' },
     { label: 'My HR', to: '/producer/my-hr', icon: 'briefcase', dataTour: 'nav-my-hr' },
     { label: 'Break Room', to: '/producer/break-room', icon: 'gamepad', dataTour: 'nav-break-room' },
+    { label: 'Call Intelligence', to: '/producer/call-intelligence', icon: 'mic', secondary: true, dataTour: 'nav-call-intelligence' },
   ],
   TELEMARKETER: [
     { label: 'Home', to: '/telemarketer', icon: 'home', primary: true, dataTour: 'nav-home' },

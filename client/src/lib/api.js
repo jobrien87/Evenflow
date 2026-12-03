@@ -358,6 +358,9 @@ export const api = {
   forceDestroyCall: (callId) => request(`/privacy-admin/calls/${callId}/force-destroy`, { method: 'POST' }),
   retryDestructionAudit: (auditId) => request(`/privacy-admin/destruction-audits/${auditId}/retry`, { method: 'POST' }),
 
+  // Call Intelligence — producer-side extension device pairing.
+  generateDevicePairingCode: () => request('/call-intelligence/devices/pairing-code', { method: 'POST' }),
+
   supportTickets: (params = '') => request(`/support${params}`),
   createSupportTicket: (payload) => request('/support', { method: 'POST', body: payload }),
   setSupportTicketStatus: (id, status) => request(`/support/${id}/status`, { method: 'PATCH', body: { status } }),

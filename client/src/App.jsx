@@ -57,6 +57,7 @@ import PrivacyDestructionDashboardPanel from './pages/PrivacyDestructionDashboar
 import SaleItemsReviewPanel from './pages/SaleItemsReviewPanel';
 import EvenFlow101Panel from './pages/EvenFlow101Panel';
 import ExtensionManagementCenterPanel from './pages/ExtensionManagementCenterPanel';
+import PairExtensionDevicePanel from './pages/PairExtensionDevicePanel';
 import EvenFlow101DetailPage from './pages/EvenFlow101DetailPage';
 import SalesScriptsDetailPage from './pages/SalesScriptsDetailPage';
 
@@ -142,6 +143,7 @@ export default function App() {
           <Route path="producer/my-hr" element={<HrMyProfilePage />} />
           <Route path="producer/break-room" element={<BreakRoomPanel />} />
           <Route path="producer/break-room/play/:gameType" element={<BreakRoomPlayPage />} />
+          <Route path="producer/call-intelligence" element={<PairExtensionDevicePanel />} />
         </Route>
 
         <Route element={<RoleGate allow={['AGENCY_OWNER', 'AGENCY_MANAGER']} />}>
