@@ -429,6 +429,10 @@ model User {
   hrTimesheetsApproved              HrTimesheet[]              @relation("HrTimesheetApprovedBy")
   hrAttendanceExceptionsReviewed    HrAttendanceException[]    @relation("HrAttendanceExceptionReviewedBy")
 
+  // Call Intelligence (docs/call-intelligence/)
+  callIntelligenceEligibility ProducerRecordingEligibility?
+  extensionDevices            ExtensionDevice[]
+
   @@index([agencyId])
   @@index([role])
 }
@@ -724,6 +728,13 @@ model Agency {
   sales                      Sale[]
   appointments               Appointment[]
   flowScoreWeightConfigs     FlowScoreWeightConfig[]
+
+  // Call Intelligence (docs/call-intelligence/) — authorization only; the
+  // actual Call/CallAnalysis rows an authorized agency's producers create
+  // already relate to Agency via Call.agencyId, unchanged.
+  callIntelligenceAuthorization AgencyCallIntelligenceAuthorization?
+  companyRecordingPolicies      CompanyRecordingPolicy[]
+  carrierRecordingPolicies      CarrierRecordingPolicy[]
 
   // Backstage HR (docs/hr-suite/)
   hrDepartments             HrDepartment[]
@@ -3577,4 +3588,265 @@ model HrSettings {
   staleOpenShiftHours            Int      @default(16)
   createdAt                      DateTime @default(now())
   updatedAt                      DateTime @updatedAt
+}
+
+// ======================================================================
+// CALL INTELLIGENCE — PLATFORM OWNER AUTHORIZATION (docs/call-intelligence/)
+// ======================================================================
+// Call Intelligence reuses the existing Call/CallAnalysis pipeline
+// (jobs/callProcessing.js: transcribe -> redact -> analyze -> burn the
+// recording and discard the transcript) for browser-extension-captured
+// calls exactly as it already runs for manually-uploaded ones —
+// CallSource.BROWSER_EXTENSION already existed in that enum before this
+// section was added. Everything below is purely the authorization layer
+// deciding WHETHER a given agency/producer/device may create one of those
+// Call rows at all; it is not a second call-processing system, and it
+// never substitutes for Agency.coachingEnabled/salesStudioGateEnabled
+// (the existing Sales Studio purchase/entitlement) — both gates must pass.
+// Deny-by-default throughout: every agency starts, and stays, DISABLED
+// until a Platform Owner explicitly approves it. See
+// lib/callIntelligenceAuth.js for the single evaluation entrypoint every
+// enforcement point in this feature calls, and lib/transcriptRedaction.js
+// / lib/callIntelligenceDestruction.js for the mandatory privacy pipeline
+// these authorization rows gate access to — none of that pipeline reads
+// these rows to decide whether to redact or destroy; redaction and
+// destruction are never optional, authorized or not.
+
+enum CallIntelligenceAuthStatus {
+  DISABLED
+  PENDING_REVIEW
+  APPROVED
+  SUSPENDED
+  RESTRICTED_BY_COMPANY
+  RESTRICTED_BY_CARRIER
+  EXPIRED
+  REVOKED
+}
+
+// Singleton, same convention as BreakRoomPlatformSettings/
+// RecordStorePlatformSettings above. The one switch that overrides every
+// per-agency authorization at once (global emergency shutoff). Privacy
+// cleanup/destruction jobs are never gated by this flag — only new
+// capture/pairing/processing is; see lib/callIntelligenceCleanup.js.
+model PlatformCallIntelligenceSettings {
+  id                 String    @id @default("singleton")
+  enabled            Boolean   @default(false)
+  disabledReason     String?
+  disabledById       String?
+  disabledAt         DateTime?
+  // Agency owners can submit an AgencyAccessRequest below only when this
+  // is true — off by default so the request flow doesn't even appear
+  // until a Platform Owner decides to accept them.
+  accessRequestsOpen Boolean   @default(false)
+  updatedAt          DateTime  @updatedAt
+}
+
+// One row per agency, created lazily (status: DISABLED) the first time
+// this feature looks at an agency — never auto-created as APPROVED, and
+// never created at all during a migration/seed for an existing agency.
+model AgencyCallIntelligenceAuthorization {
+  id                      String                     @id @default(uuid())
+  agencyId                String                     @unique
+  agency                  Agency                     @relation(fields: [agencyId], references: [id])
+  status                  CallIntelligenceAuthStatus @default(DISABLED)
+  // Independently toggleable capability permissions (spec section 4.5).
+  // Mandatory redaction and mandatory destruction are deliberately never
+  // represented as a capability here — they are not optional, and the
+  // pipeline never reads this model to decide whether to apply them.
+  extensionInstallEnabled Boolean                    @default(false)
+  devicePairingEnabled    Boolean                    @default(false)
+  temporaryCaptureEnabled Boolean                    @default(false)
+  transcriptionEnabled    Boolean                    @default(false)
+  postCallAnalysisEnabled Boolean                    @default(false)
+  realTimeCoachingEnabled Boolean                    @default(false)
+  sanitizedExportEnabled  Boolean                    @default(false)
+  trainingExampleEnabled  Boolean                    @default(false)
+  effectiveAt             DateTime?
+  expiresAt               DateTime?
+  approvedById            String?
+  approvalReason          String?
+  complianceNotes         String?
+  // References to uploaded compliance documentation (spec section 6) —
+  // stored the same way User.backgroundImageStorageKey is: a storage key
+  // through lib/storage.js, never a public URL, served only through an
+  // authenticated route. Plain string array, not a separate model — these
+  // are reference attachments, not records with their own lifecycle.
+  documentationStorageKeys String[]                  @default([])
+  recordingPolicyVersion  String?
+  privacyPolicyVersion    String?
+  lastReviewedAt          DateTime?
+  nextReviewAt            DateTime?
+  revocationReason        String?
+  createdAt               DateTime                   @default(now())
+  updatedAt               DateTime                   @updatedAt
+
+  history               AgencyAuthorizationHistory[]
+  accessRequests        AgencyAccessRequest[]
+  producerEligibilities ProducerRecordingEligibility[]
+  extensionDevices      ExtensionDevice[]
+
+  @@index([status])
+}
+
+// Immutable audit trail — every authorization change appends a row here,
+// never edits or deletes a prior one.
+model AgencyAuthorizationHistory {
+  id              String                              @id @default(uuid())
+  authorizationId String
+  authorization   AgencyCallIntelligenceAuthorization @relation(fields: [authorizationId], references: [id])
+  fromStatus      CallIntelligenceAuthStatus?
+  toStatus        CallIntelligenceAuthStatus
+  changedById     String?
+  reason          String?
+  createdAt       DateTime                             @default(now())
+
+  @@index([authorizationId])
+}
+
+enum CallIntelligenceAccessRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// Submitting a request never changes AgencyCallIntelligenceAuthorization.
+// status by itself (spec section 7) — only a Platform Owner reviewing it
+// does that.
+model AgencyAccessRequest {
+  id                 String                               @id @default(uuid())
+  authorizationId    String
+  authorization      AgencyCallIntelligenceAuthorization @relation(fields: [authorizationId], references: [id])
+  requestedById      String
+  reason             String
+  companyAffiliation String?
+  carrierAffiliation String?
+  intendedUse        String?
+  complianceContact  String?
+  policiesReviewed   Boolean                              @default(false)
+  status             CallIntelligenceAccessRequestStatus @default(PENDING)
+  decidedById        String?
+  decidedAt          DateTime?
+  decisionNote       String?
+  createdAt          DateTime                             @default(now())
+
+  @@index([authorizationId, status])
+}
+
+enum RecordingRestrictionType {
+  TEMPORARY_CAPTURE
+  THIRD_PARTY_TRANSCRIPTION
+  EXTERNAL_AI_PROCESSING
+  REAL_TIME_COACHING
+  TRANSCRIPT_RETENTION
+  TRANSCRIPT_EXPORT
+  TRAINING_EXAMPLE_CREATION
+}
+
+// Configurable, not hardcoded (spec section 8) — EvenFlow must never
+// assume which companies permit or prohibit call recording/transcription.
+// agencyId null = applies platform-wide to every agency affiliated with
+// this company name; set = scoped to one agency only.
+model CompanyRecordingPolicy {
+  id                     String                     @id @default(uuid())
+  companyName            String
+  agencyId               String?
+  agency                 Agency?                    @relation(fields: [agencyId], references: [id])
+  restrictedCapabilities RecordingRestrictionType[]
+  effectiveAt            DateTime?
+  expiresAt              DateTime?
+  policyNotes            String?
+  documentationUrl       String?
+  lastVerifiedAt         DateTime?
+  verifiedById           String?
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+
+  @@index([agencyId])
+  @@index([companyName])
+}
+
+// Same shape and reasoning as CompanyRecordingPolicy, keyed by carrier
+// name instead — kept as a separate model rather than a `type` column on
+// one shared table so each can evolve its own fields later without an
+// awkward shared schema (e.g. a carrier policy gaining fields a company
+// policy never needs).
+model CarrierRecordingPolicy {
+  id                     String                     @id @default(uuid())
+  carrierName            String
+  agencyId               String?
+  agency                 Agency?                    @relation(fields: [agencyId], references: [id])
+  restrictedCapabilities RecordingRestrictionType[]
+  effectiveAt            DateTime?
+  expiresAt              DateTime?
+  policyNotes            String?
+  documentationUrl       String?
+  lastVerifiedAt         DateTime?
+  verifiedById           String?
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+
+  @@index([agencyId])
+  @@index([carrierName])
+}
+
+enum ProducerRecordingEligibilityStatus {
+  ELIGIBLE
+  DISABLED
+  PENDING_ONBOARDING
+  SUSPENDED
+  RESTRICTED
+  REVOKED
+}
+
+// A restriction a PLATFORM_OWNER actor sets here cannot be loosened by an
+// agency-scoped actor (spec section 10) — enforced in
+// lib/callIntelligenceAuth.js by refusing an AGENCY_OWNER/AGENCY_MANAGER
+// write that would move status back toward ELIGIBLE when setByRole on the
+// current row is PLATFORM_OWNER.
+model ProducerRecordingEligibility {
+  id              String                              @id @default(uuid())
+  userId          String                              @unique
+  user            User                                @relation(fields: [userId], references: [id])
+  authorizationId String
+  authorization   AgencyCallIntelligenceAuthorization @relation(fields: [authorizationId], references: [id])
+  status          ProducerRecordingEligibilityStatus @default(PENDING_ONBOARDING)
+  setById         String?
+  setByRole       Role?
+  reason          String?
+  updatedAt       DateTime                            @updatedAt
+
+  @@index([authorizationId, status])
+}
+
+enum ExtensionDeviceStatus {
+  PENDING_PAIRING
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+// One row per paired browser install. Device-level revocation is
+// independent of producer eligibility (spec section 13) — a producer can
+// stay eligible while one specific compromised/lost device is cut off.
+model ExtensionDevice {
+  id                   String                              @id @default(uuid())
+  userId               String
+  user                 User                                @relation(fields: [userId], references: [id])
+  authorizationId      String
+  authorization        AgencyCallIntelligenceAuthorization @relation(fields: [authorizationId], references: [id])
+  deviceFingerprint    String                              @unique
+  extensionVersion     String?
+  status               ExtensionDeviceStatus               @default(PENDING_PAIRING)
+  pairedAt             DateTime?
+  lastSeenAt           DateTime?
+  revokedAt            DateTime?
+  revokedById          String?
+  // Hashed, single-use pairing code — never the raw code at rest, same
+  // reasoning as User.mfaBackupCodes.
+  pairingCodeHash      String?
+  pairingCodeExpiresAt DateTime?
+  createdAt            DateTime                            @default(now())
+
+  @@index([userId])
+  @@index([authorizationId])
 }

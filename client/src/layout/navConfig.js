@@ -56,6 +56,7 @@ export const NAV_BY_ROLE = {
     { label: 'Billing', to: '/agency/billing', icon: 'card', secondary: true, dataTour: 'nav-billing' },
     { label: 'Support', to: '/agency/support', icon: 'support', secondary: true, dataTour: 'nav-support' },
     { label: 'EvenFlow 101', to: '/agency/evenflow-101', icon: 'book', secondary: true, dataTour: 'nav-evenflow-101' },
+    { label: 'Call Intelligence', to: '/agency/call-intelligence', icon: 'mic', secondary: true, dataTour: 'nav-call-intelligence' },
   ],
   PLATFORM_OWNER: [
     { label: 'Agencies', to: '/platform', icon: 'agencies', primary: true, dataTour: 'nav-home' },
@@ -71,6 +72,7 @@ export const NAV_BY_ROLE = {
     { label: 'Break Room Admin', to: '/platform/break-room-admin', icon: 'gamepad', secondary: true, dataTour: 'nav-break-room-admin' },
     { label: "ED's What's New", to: '/platform/product-updates', icon: 'megaphone', secondary: true, dataTour: 'nav-product-updates' },
     { label: 'Sale Items Review', to: '/platform/sale-items-review', icon: 'checklist', secondary: true, dataTour: 'nav-sale-items-review' },
+    { label: 'Call Intelligence', to: '/platform/call-intelligence', icon: 'mic', secondary: true, dataTour: 'nav-call-intelligence' },
   ],
 };
 

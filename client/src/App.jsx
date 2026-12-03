@@ -52,8 +52,10 @@ import BreakRoomPanel from './pages/BreakRoomPanel';
 import BreakRoomPlayPage from './pages/BreakRoomPlayPage';
 import BreakRoomAdminPanel from './pages/BreakRoomAdminPanel';
 import ProductUpdatesAdminPanel from './pages/ProductUpdatesAdminPanel';
+import CallIntelligenceAdminPanel from './pages/CallIntelligenceAdminPanel';
 import SaleItemsReviewPanel from './pages/SaleItemsReviewPanel';
 import EvenFlow101Panel from './pages/EvenFlow101Panel';
+import ExtensionManagementCenterPanel from './pages/ExtensionManagementCenterPanel';
 import EvenFlow101DetailPage from './pages/EvenFlow101DetailPage';
 import SalesScriptsDetailPage from './pages/SalesScriptsDetailPage';
 
@@ -156,6 +158,7 @@ export default function App() {
           <Route path="agency/support" element={<SupportPanel />} />
           <Route path="agency/evenflow-101" element={<EvenFlow101Panel />} />
           <Route path="agency/evenflow-101/:topicId" element={<EvenFlow101DetailPage />} />
+          <Route path="agency/call-intelligence" element={<ExtensionManagementCenterPanel />} />
           <Route path="agency/coaching" element={<RedirectToSalesStudio tab="diagnostics" />} />
           <Route path="agency/roster-settings" element={<RosterSettingsPanel />} />
           <Route path="agency/billing" element={<AgencyBillingPanel />} />
@@ -195,6 +198,7 @@ export default function App() {
           <Route path="platform/break-room-admin" element={<BreakRoomAdminPanel />} />
           <Route path="platform/product-updates" element={<ProductUpdatesAdminPanel />} />
           <Route path="platform/sale-items-review" element={<SaleItemsReviewPanel />} />
+          <Route path="platform/call-intelligence" element={<CallIntelligenceAdminPanel />} />
         </Route>
 
         <Route element={<RoleGate allow={['TELEMARKETER']} />}>
