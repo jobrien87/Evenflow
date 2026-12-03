@@ -1519,21 +1519,152 @@ router.get('/:leadId', async (req, res, next) => {
   try {
     const lead = await prisma.lead.findUnique({
       where: { id: req.params.leadId },
-      include: {
-        customer: true,
-        assignedTo: { select: { id: true, firstName: true, lastName: true } },
-        createdBy: { select: { id: true, firstName: true, lastName: true } },
-        vendor: { select: { id: true, name: true, product: true, distributionMode: true } },
-        events: { orderBy: { createdAt: 'desc' } },
-        notes: { include: { author: { select: { firstName: true, lastName: true } } }, orderBy: { createdAt: 'desc' } },
-        activities: { include: { createdBy: { select: { firstName: true, lastName: true } } }, orderBy: { occurredAt: 'desc' } },
-        tasks: { include: { assignedTo: { select: { id: true, firstName: true, lastName: true } } }, orderBy: { createdAt: 'desc' } },
-        productQuotes: { orderBy: { product: 'asc' } },
-      },
+      include: LEAD_DETAIL_INCLUDE,
     });
     const access = authorizeLeadAccess(req, lead, { write: false });
     if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
     return res.json({ success: true, lead });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const LEAD_DETAIL_INCLUDE = {
+  customer: true,
+  assignedTo: { select: { id: true, firstName: true, lastName: true } },
+  createdBy: { select: { id: true, firstName: true, lastName: true } },
+  vendor: { select: { id: true, name: true, product: true, distributionMode: true } },
+  events: { orderBy: { createdAt: 'desc' } },
+  notes: { include: { author: { select: { firstName: true, lastName: true } } }, orderBy: { createdAt: 'desc' } },
+  activities: { include: { createdBy: { select: { firstName: true, lastName: true } } }, orderBy: { occurredAt: 'desc' } },
+  tasks: { include: { assignedTo: { select: { id: true, firstName: true, lastName: true } } }, orderBy: { createdAt: 'desc' } },
+  productQuotes: { orderBy: { product: 'asc' } },
+};
+
+// Everything a plain "fix the wrong info this transfer came in with"
+// action is allowed to touch — the Customer's own identity fields, plus
+// every intake-snapshot field already captured on Lead at creation
+// (INTAKE_FIELD_KEYS) and the product/lead-type classification. Every
+// side-effecting field this app already owns elsewhere (status,
+// assignedToId/assignedAt, firstAttemptAt/firstContactAt, the sale*
+// fields, archivedAt, priorityScore/priorityReason, customFields/
+// rawImportFields/rawPayload, Customer.doNotContact*/products, etc.) is
+// deliberately absent — those stay owned by /claim, /reassign,
+// /disposition, /products, and the background jobs that derive them, same
+// as every other narrow write route in this file.
+const updateLeadDetailsSchema = z.object({
+  firstName: z.string().min(1).optional(),
+  lastName: z.string().min(1).optional(),
+  phone: z.string().optional(),
+  email: z.preprocess((v) => (typeof v === 'string' ? v.trim() : v), z.string().email().optional().or(z.literal(''))),
+  product: z.string().optional(),
+  crossSellHaveProduct: z.string().optional(),
+  leadTypeOverride: z.preprocess((v) => (v === '' ? undefined : v), z.enum(LEAD_TYPE_VALUES).optional()),
+  dob: z.string().datetime().optional().or(z.literal('')),
+  ...Object.fromEntries(INTAKE_FIELD_KEYS.map((key) => [key, z.string().optional()])),
+});
+
+// General-purpose lead/customer info correction — the one thing this file
+// didn't have until now. Telemarketer transfers in particular often come
+// in with a typo'd phone number, a transposed digit, or a misheard name;
+// this is what lets anyone with write access to the lead fix it, without
+// touching anything that drives SLA timers, assignment, scoring, or sale
+// records.
+router.patch('/:leadId', async (req, res, next) => {
+  try {
+    const parsed = updateLeadDetailsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: 'VALIDATION', fieldErrors: parsed.error.flatten() });
+    }
+    const { lead, forbidden } = await loadLeadWithAccessCheck(req);
+    if (!lead) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
+    if (forbidden) return res.status(403).json({ success: false, error: 'FORBIDDEN' });
+
+    const data = parsed.data;
+
+    const leadPatch = {};
+    for (const key of INTAKE_FIELD_KEYS) {
+      if (data[key] !== undefined) leadPatch[key] = data[key] || null;
+    }
+    if (data.product !== undefined) leadPatch.product = data.product || null;
+    if (data.crossSellHaveProduct !== undefined) leadPatch.crossSellHaveProduct = data.crossSellHaveProduct || null;
+    if (data.leadTypeOverride !== undefined) leadPatch.leadType = data.leadTypeOverride;
+    if (data.dob !== undefined) leadPatch.dob = data.dob ? new Date(data.dob) : null;
+
+    // Lead carries its own intake-time snapshot of name/contact info
+    // nowhere — firstName/lastName/phone/email only ever live on the
+    // linked Customer (schema.prisma's Customer model) — so correcting
+    // them means writing through to that record. Customer has no
+    // agencyId of its own and can be shared across agencies when a phone/
+    // email matches an existing record (see createLeadRecord's dedup
+    // lookup) — same shared-identity model this app already accepted for
+    // POST /customers/:id/anonymize (which updates the Customer row
+    // directly with no per-agency fork either), so this follows that
+    // same established precedent rather than inventing a new one.
+    const customerPatch = {};
+    if (data.firstName !== undefined) customerPatch.firstName = data.firstName;
+    if (data.lastName !== undefined) customerPatch.lastName = data.lastName;
+    if (data.phone !== undefined) customerPatch.phoneNormalized = normalizePhone(data.phone);
+    if (data.email !== undefined) customerPatch.email = normalizeEmail(data.email);
+
+    if (Object.keys(leadPatch).length === 0 && Object.keys(customerPatch).length === 0) {
+      return res.status(400).json({ success: false, error: 'VALIDATION', message: 'No editable fields were provided.' });
+    }
+
+    let agencyRow = null;
+    if (leadPatch.product !== undefined || leadPatch.leadType !== undefined) {
+      agencyRow = await prisma.agency.findUnique({ where: { id: lead.agencyId }, select: { priorityRules: true } });
+    }
+
+    const customerBefore = Object.keys(customerPatch).length > 0 && lead.customerId
+      ? await prisma.customer.findUnique({ where: { id: lead.customerId } })
+      : null;
+
+    await prisma.$transaction(async (tx) => {
+      if (Object.keys(leadPatch).length > 0) {
+        await tx.lead.update({ where: { id: lead.id }, data: leadPatch });
+      }
+      if (Object.keys(customerPatch).length > 0) {
+        if (lead.customerId) {
+          await tx.customer.update({ where: { id: lead.customerId }, data: customerPatch });
+        } else {
+          // No Customer linked yet (e.g. a gap left by an older import) —
+          // only worth creating one once we actually have a name to put
+          // on it, same requirement Customer.firstName/lastName already
+          // enforce (both are non-nullable on that model).
+          if (customerPatch.firstName && customerPatch.lastName) {
+            const customer = await tx.customer.create({ data: customerPatch });
+            await tx.lead.update({ where: { id: lead.id }, data: { customerId: customer.id } });
+          }
+        }
+      }
+      if (leadPatch.product !== undefined || leadPatch.leadType !== undefined) {
+        const merged = { ...lead, ...leadPatch };
+        const { priorityScore, priorityReason } = scoreLead(merged, agencyRow?.priorityRules);
+        await tx.lead.update({ where: { id: lead.id }, data: { priorityScore, priorityReason } });
+      }
+    });
+
+    // Audit only the fields that actually changed, not a full before/
+    // after row dump — same discipline as sales.js's PATCH /:saleId.
+    const leadBefore = Object.fromEntries(Object.keys(leadPatch).map((key) => [key, lead[key]]));
+    const customerDiff = Object.keys(customerPatch).length > 0
+      ? { before: customerBefore ? Object.fromEntries(Object.keys(customerPatch).map((key) => [key, customerBefore[key]])) : null, after: customerPatch }
+      : null;
+    await recordAudit({
+      actorId: req.user.id,
+      actorRole: req.user.role,
+      agencyId: lead.agencyId,
+      action: 'lead.details_corrected',
+      entityType: 'Lead',
+      entityId: lead.id,
+      before: { lead: leadBefore, customer: customerDiff?.before ?? null },
+      after: { lead: leadPatch, customer: customerDiff?.after ?? null },
+      correlationId: req.correlationId,
+    });
+
+    const updated = await prisma.lead.findUnique({ where: { id: lead.id }, include: LEAD_DETAIL_INCLUDE });
+    return res.json({ success: true, lead: updated });
   } catch (err) {
     next(err);
   }

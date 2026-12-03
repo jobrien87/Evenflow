@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/AuthContext';
 import { Modal, Badge, Button, Icon, LeadTypeIcon, StatTile, MicButton } from '../ui';
 import { PRODUCTS, PRODUCT_META } from '../lib/productMeta';
+import { LEAD_TYPE_LABELS } from '../lib/leadTypeMeta';
 import { fireCelebration } from '../lib/celebrations';
 import SaleLogNudge from './SaleLogNudge';
 
@@ -12,6 +13,16 @@ import SaleLogNudge from './SaleLogNudge';
 // ever applies to an already-assigned lead — an unassigned one uses claim.
 function canReassign(lead, user) {
   if (!lead.assignedToId) return false;
+  if (user?.role === 'PRODUCER') return lead.assignedToId === user.id;
+  return ['AGENCY_OWNER', 'AGENCY_MANAGER', 'PLATFORM_OWNER'].includes(user?.role);
+}
+
+// Matches the server's authorizeLeadAccess write rule exactly (same shape
+// as canReassign above, minus the read-only Moshpit-unclaimed allowance,
+// which doesn't apply to an edit action): a Producer may only correct a
+// lead actually assigned to them; Owner/Manager/Platform Owner may correct
+// any lead in their agency.
+function canEditLead(lead, user) {
   if (user?.role === 'PRODUCER') return lead.assignedToId === user.id;
   return ['AGENCY_OWNER', 'AGENCY_MANAGER', 'PLATFORM_OWNER'].includes(user?.role);
 }
@@ -282,10 +293,6 @@ export default function LeadDetailModal({ leadId, onClose, onChanged }) {
   }
 
   const c = lead.customer;
-  const vehicle = [lead.vehicleYear, lead.vehicleMake, lead.vehicleModel].filter(Boolean).join(' ');
-  const home = [lead.ownRent, lead.homeAge && `${lead.homeAge} yrs old`, lead.sqFootage && `${lead.sqFootage} sq ft`].filter(Boolean).join(' · ');
-  const carrier = [lead.currentInsurance, lead.currentPremium && `$${lead.currentPremium}/mo`, lead.yearsWithCarrier].filter(Boolean).join(' · ');
-  const custCarrier = lead.customFields?.currentCarrier;
 
   const productQuotes = lead.productQuotes || [];
   const soldCount = productQuotes.filter((q) => q.status === 'SOLD').length;
@@ -352,23 +359,7 @@ export default function LeadDetailModal({ leadId, onClose, onChanged }) {
         <ProductsBlock lead={lead} onDone={refreshTouched} />
       </Section>
 
-      <Section title="CONTACT & INTAKE INFO" icon="support">
-        <div style={s.infoGrid}>
-          <InfoRow icon="phone" label="Phone">{c?.phoneNormalized}</InfoRow>
-          <InfoRow icon="mail" label="Email">{c?.email}</InfoRow>
-          <InfoRow icon="home" label="Address">{[lead.address || c?.address, lead.city || c?.city, lead.state || c?.state, lead.zip || c?.zip].filter(Boolean).join(', ')}</InfoRow>
-          <InfoRow icon="clock" label="DOB">{lead.dob ? new Date(lead.dob).toLocaleDateString() : null}</InfoRow>
-          <InfoRow icon="car" label="Vehicle">{vehicle}</InfoRow>
-          <InfoRow icon="home" label="Home">{home}</InfoRow>
-          <InfoRow icon="briefcase" label="Current carrier">{carrier || custCarrier}</InfoRow>
-          <InfoRow icon="clock" label="Callback">{lead.callbackTime}</InfoRow>
-          <InfoRow icon="support" label="Additional drivers">{lead.additionalDrivers}</InfoRow>
-          <InfoRow icon="flame" label="Violations/Claims">{[lead.autoClaims, lead.violations, lead.homeClaims].filter(Boolean).join(' · ')}</InfoRow>
-        </div>
-        {lead.tmNotes && (
-          <div style={s.notesBox}><strong>Submission notes:</strong> {lead.tmNotes}</div>
-        )}
-      </Section>
+      <ContactIntakeBlock lead={lead} user={user} onDone={refreshTouched} />
 
       {lead.rawImportFields && Object.keys(lead.rawImportFields).length > 0 && (
         // A bulk-import column that didn't match a recognized field (e.g.
@@ -546,6 +537,156 @@ function ProductsBlock({ lead, onDone }) {
         <div style={s.crossSellHintDone}>Every product has been quoted or sold.</div>
       )}
     </div>
+  );
+}
+
+// Transfers in particular often come in with a typo'd phone number, a
+// transposed digit, or a misheard name — this is the one place that lets
+// anyone with write access to the lead fix it, via the same general-
+// purpose PATCH /:leadId the server added for exactly this (never
+// touching anything that drives SLA timers, assignment, scoring, or sale
+// records — see routes/leads.js's updateLeadDetailsSchema). View mode
+// reuses the exact same InfoRow grid this section always had; edit mode
+// swaps it for a form pre-filled from the lead's current values.
+function ContactIntakeBlock({ lead, user, onDone }) {
+  const c = lead.customer;
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  function startEdit() {
+    setForm({
+      firstName: c?.firstName || '',
+      lastName: c?.lastName || '',
+      phone: c?.phoneNormalized || '',
+      email: c?.email || '',
+      product: lead.product || '',
+      crossSellHaveProduct: lead.crossSellHaveProduct || '',
+      leadTypeOverride: lead.leadType || '',
+      dob: lead.dob ? new Date(lead.dob).toISOString().slice(0, 10) : '',
+      address: lead.address || c?.address || '',
+      city: lead.city || c?.city || '',
+      state: lead.state || c?.state || '',
+      zip: lead.zip || c?.zip || '',
+      vehicleYear: lead.vehicleYear || '',
+      vehicleMake: lead.vehicleMake || '',
+      vehicleModel: lead.vehicleModel || '',
+      additionalDrivers: lead.additionalDrivers || '',
+      autoClaims: lead.autoClaims || '',
+      violations: lead.violations || '',
+      ownRent: lead.ownRent || '',
+      homeAge: lead.homeAge || '',
+      sqFootage: lead.sqFootage || '',
+      homeClaims: lead.homeClaims || '',
+      currentInsurance: lead.currentInsurance || '',
+      currentPremium: lead.currentPremium || '',
+      yearsWithCarrier: lead.yearsWithCarrier || '',
+      callbackTime: lead.callbackTime || '',
+      tmNotes: lead.tmNotes || '',
+    });
+    setErr('');
+    setEditing(true);
+  }
+
+  function set(key, value) {
+    setForm((f) => ({ ...f, [key]: value }));
+  }
+
+  async function save() {
+    setBusy(true);
+    setErr('');
+    try {
+      // dob needs to become a real ISO datetime (or stay '' to clear it) —
+      // the date input above only ever gives back a plain yyyy-mm-dd.
+      const payload = { ...form, dob: form.dob ? new Date(form.dob).toISOString() : '' };
+      await api.updateLead(lead.id, payload);
+      setEditing(false);
+      await onDone();
+    } catch (e) {
+      setErr(e.data?.message || 'Failed to save changes.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const vehicle = [lead.vehicleYear, lead.vehicleMake, lead.vehicleModel].filter(Boolean).join(' ');
+  const home = [lead.ownRent, lead.homeAge && `${lead.homeAge} yrs old`, lead.sqFootage && `${lead.sqFootage} sq ft`].filter(Boolean).join(' · ');
+  const carrier = [lead.currentInsurance, lead.currentPremium && `$${lead.currentPremium}/mo`, lead.yearsWithCarrier].filter(Boolean).join(' · ');
+  const custCarrier = lead.customFields?.currentCarrier;
+
+  const canEdit = canEditLead(lead, user);
+
+  return (
+    <Section
+      title="CONTACT & INTAKE INFO"
+      icon="support"
+      action={canEdit && !editing && <Button variant="ghost" size="sm" onClick={startEdit}>EDIT</Button>}
+    >
+      {!editing ? (
+        <>
+          <div style={s.infoGrid}>
+            <InfoRow icon="phone" label="Phone">{c?.phoneNormalized}</InfoRow>
+            <InfoRow icon="mail" label="Email">{c?.email}</InfoRow>
+            <InfoRow icon="home" label="Address">{[lead.address || c?.address, lead.city || c?.city, lead.state || c?.state, lead.zip || c?.zip].filter(Boolean).join(', ')}</InfoRow>
+            <InfoRow icon="clock" label="DOB">{lead.dob ? new Date(lead.dob).toLocaleDateString() : null}</InfoRow>
+            <InfoRow icon="car" label="Vehicle">{vehicle}</InfoRow>
+            <InfoRow icon="home" label="Home">{home}</InfoRow>
+            <InfoRow icon="briefcase" label="Current carrier">{carrier || custCarrier}</InfoRow>
+            <InfoRow icon="clock" label="Callback">{lead.callbackTime}</InfoRow>
+            <InfoRow icon="support" label="Additional drivers">{lead.additionalDrivers}</InfoRow>
+            <InfoRow icon="flame" label="Violations/Claims">{[lead.autoClaims, lead.violations, lead.homeClaims].filter(Boolean).join(' · ')}</InfoRow>
+          </div>
+          {lead.tmNotes && (
+            <div style={s.notesBox}><strong>Submission notes:</strong> {lead.tmNotes}</div>
+          )}
+        </>
+      ) : (
+        <div>
+          <div style={s.editGrid}>
+            <Field label="First name"><input style={s.input} value={form.firstName} onChange={(e) => set('firstName', e.target.value)} /></Field>
+            <Field label="Last name"><input style={s.input} value={form.lastName} onChange={(e) => set('lastName', e.target.value)} /></Field>
+            <Field label="Phone"><input style={s.input} value={form.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
+            <Field label="Email"><input style={s.input} type="email" value={form.email} onChange={(e) => set('email', e.target.value)} /></Field>
+            <Field label="Address"><input style={s.input} value={form.address} onChange={(e) => set('address', e.target.value)} /></Field>
+            <Field label="City"><input style={s.input} value={form.city} onChange={(e) => set('city', e.target.value)} /></Field>
+            <Field label="State"><input style={s.input} value={form.state} onChange={(e) => set('state', e.target.value)} /></Field>
+            <Field label="Zip"><input style={s.input} value={form.zip} onChange={(e) => set('zip', e.target.value)} /></Field>
+            <Field label="DOB"><input style={s.input} type="date" value={form.dob} onChange={(e) => set('dob', e.target.value)} /></Field>
+            <Field label="Product"><input style={s.input} value={form.product} onChange={(e) => set('product', e.target.value)} /></Field>
+            <Field label="Lead source">
+              <select style={s.input} value={form.leadTypeOverride} onChange={(e) => set('leadTypeOverride', e.target.value)}>
+                <option value="">— unchanged —</option>
+                {Object.entries(LEAD_TYPE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </Field>
+            <Field label="Already has (cross-sell)"><input style={s.input} value={form.crossSellHaveProduct} onChange={(e) => set('crossSellHaveProduct', e.target.value)} /></Field>
+            <Field label="Vehicle year"><input style={s.input} value={form.vehicleYear} onChange={(e) => set('vehicleYear', e.target.value)} /></Field>
+            <Field label="Vehicle make"><input style={s.input} value={form.vehicleMake} onChange={(e) => set('vehicleMake', e.target.value)} /></Field>
+            <Field label="Vehicle model"><input style={s.input} value={form.vehicleModel} onChange={(e) => set('vehicleModel', e.target.value)} /></Field>
+            <Field label="Additional drivers"><input style={s.input} value={form.additionalDrivers} onChange={(e) => set('additionalDrivers', e.target.value)} /></Field>
+            <Field label="Auto claims"><input style={s.input} value={form.autoClaims} onChange={(e) => set('autoClaims', e.target.value)} /></Field>
+            <Field label="Violations"><input style={s.input} value={form.violations} onChange={(e) => set('violations', e.target.value)} /></Field>
+            <Field label="Own/Rent"><input style={s.input} value={form.ownRent} onChange={(e) => set('ownRent', e.target.value)} /></Field>
+            <Field label="Home age"><input style={s.input} value={form.homeAge} onChange={(e) => set('homeAge', e.target.value)} /></Field>
+            <Field label="Sq footage"><input style={s.input} value={form.sqFootage} onChange={(e) => set('sqFootage', e.target.value)} /></Field>
+            <Field label="Home claims"><input style={s.input} value={form.homeClaims} onChange={(e) => set('homeClaims', e.target.value)} /></Field>
+            <Field label="Current insurance"><input style={s.input} value={form.currentInsurance} onChange={(e) => set('currentInsurance', e.target.value)} /></Field>
+            <Field label="Current premium"><input style={s.input} value={form.currentPremium} onChange={(e) => set('currentPremium', e.target.value)} /></Field>
+            <Field label="Years with carrier"><input style={s.input} value={form.yearsWithCarrier} onChange={(e) => set('yearsWithCarrier', e.target.value)} /></Field>
+            <Field label="Callback time"><input style={s.input} value={form.callbackTime} onChange={(e) => set('callbackTime', e.target.value)} /></Field>
+          </div>
+          <Field label="Submission notes" width="1fr">
+            <input style={{ ...s.input, width: '100%' }} value={form.tmNotes} onChange={(e) => set('tmNotes', e.target.value)} />
+          </Field>
+          {err && <div style={s.formError}>{err}</div>}
+          <div style={s.editActions}>
+            <Button variant="primary" size="sm" disabled={busy} onClick={save}>{busy ? 'SAVING…' : 'SAVE'}</Button>
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => setEditing(false)}>CANCEL</Button>
+          </div>
+        </div>
+      )}
+    </Section>
   );
 }
 
@@ -1001,6 +1142,8 @@ const s = {
     backgroundImage: 'var(--accent-gradient)', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent',
   },
   infoGrid: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 },
+  editGrid: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 },
+  editActions: { display: 'flex', gap: 8, marginTop: 10 },
   infoRow: { display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 12, color: 'var(--text-secondary)' },
   infoIconWrap: { display: 'inline-flex', color: 'var(--text-muted)', width: 16 },
   infoLabel: { color: 'var(--text-muted)', minWidth: 110 },

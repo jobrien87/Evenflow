@@ -62,6 +62,7 @@ export const api = {
   searchLeads: (params = '') => request(`/leads/search${params}`),
   soldLeadsMissingSale: () => request('/leads/sold-missing-sale'),
   leadDetail: (id) => request(`/leads/${id}`),
+  updateLead: (id, payload) => request(`/leads/${id}`, { method: 'PATCH', body: payload }),
   leadFunnel: (params = '') => request(`/leads/funnel${params}`),
   leadsSnapshot: (params = '') => request(`/leads/snapshot${params}`),
   zipReport: (params = '') => request(`/leads/zip-report${params}`),
