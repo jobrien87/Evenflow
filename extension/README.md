@@ -74,6 +74,13 @@ same redaction, independent privacy validation, analysis, and verified
 destruction steps, unchanged. This extension is a new *capture* path
 into that pipeline, not a parallel one.
 
+## Chrome Web Store submission
+
+See `PRIVACY_POLICY.md` (host this publicly before submitting),
+`STORE_LISTING.md` (listing copy + permission justifications), and
+`PACKAGING_CHECKLIST.md` (step-by-step, including stripping the dev-only
+`localhost` host permission before zipping).
+
 ## Known testing boundary
 
 Pairing, the authorization-gated UI states, and the consent-gated upload

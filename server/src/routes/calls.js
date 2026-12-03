@@ -20,6 +20,23 @@ router.use(requireSalesStudioAccess);
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
 
+// Same convention as leads.js's authorizeLeadAccess: a PLATFORM_OWNER can
+// reach any call, anyone else is confined to their own agency, and a
+// PRODUCER specifically is confined to calls they themselves uploaded —
+// a real conversation recording/transcript is at least as sensitive as a
+// Lead record, so it gets the same "not just anyone in the agency" rule
+// rather than the looser one this route used to apply.
+function authorizeCallAccess(req, call) {
+  if (!call) return { ok: false, status: 404, error: 'NOT_FOUND' };
+  if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
+    return { ok: false, status: 403, error: 'FORBIDDEN' };
+  }
+  if (req.user.role === 'PRODUCER' && call.uploadedById !== req.user.id) {
+    return { ok: false, status: 403, error: 'FORBIDDEN' };
+  }
+  return { ok: true };
+}
+
 // Every call row returned to a client goes through here — never the raw
 // Prisma object. Two things always happen: bunnyEmbedUrl is computed
 // fresh (never stored, so it's never a broken link); and storageKey (an
@@ -224,9 +241,8 @@ router.get('/:id', async (req, res, next) => {
       include: { uploadedBy: { select: { firstName: true, lastName: true } }, analysis: true, lead: { select: { id: true, customer: true } } },
     });
     if (!call) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
-      return res.status(403).json({ success: false, error: 'FORBIDDEN' });
-    }
+    const access = authorizeCallAccess(req, call);
+    if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
     const drill = call.analysis ? computeDrillScore(call.analysis.dimensionScores) : null;
     return res.json({ success: true, call: presentCall({ ...call, drillScore: drill?.drillScore ?? null, drillCategoryScores: drill?.categoryScores ?? null }) });
   } catch (err) {
@@ -238,9 +254,8 @@ router.get('/:id/audio', async (req, res, next) => {
   try {
     const call = await prisma.call.findUnique({ where: { id: req.params.id } });
     if (!call) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
-      return res.status(403).json({ success: false, error: 'FORBIDDEN' });
-    }
+    const access = authorizeCallAccess(req, call);
+    if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
     if (!call.storageKey) {
       return res.status(410).json({
         success: false, error: 'RECORDING_DELETED',
@@ -273,9 +288,8 @@ router.patch('/:id/transcript', requireRole('PRODUCER', 'AGENCY_MANAGER', 'AGENC
 
     const call = await prisma.call.findUnique({ where: { id: req.params.id } });
     if (!call) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
-      return res.status(403).json({ success: false, error: 'FORBIDDEN' });
-    }
+    const access = authorizeCallAccess(req, call);
+    if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
     if (call.status === 'COMPLETE') {
       return res.status(409).json({
         success: false, error: 'ALREADY_SCORED',
@@ -334,9 +348,8 @@ router.patch('/:id/video', requireRole('PRODUCER', 'AGENCY_MANAGER', 'AGENCY_OWN
 
     const call = await prisma.call.findUnique({ where: { id: req.params.id } });
     if (!call) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
-      return res.status(403).json({ success: false, error: 'FORBIDDEN' });
-    }
+    const access = authorizeCallAccess(req, call);
+    if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
 
     if (!bunnyStream.isConfigured()) {
       return res.status(409).json({ success: false, error: 'NOT_CONFIGURED', message: 'Bunny Stream is not configured on this server yet.' });
@@ -370,9 +383,8 @@ router.delete('/:id/video', requireRole('PRODUCER', 'AGENCY_MANAGER', 'AGENCY_OW
   try {
     const call = await prisma.call.findUnique({ where: { id: req.params.id } });
     if (!call) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
-      return res.status(403).json({ success: false, error: 'FORBIDDEN' });
-    }
+    const access = authorizeCallAccess(req, call);
+    if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
     const updated = await prisma.call.update({ where: { id: call.id }, data: { bunnyVideoId: null } });
     await recordAudit({
       actorId: req.user.id, actorRole: req.user.role, agencyId: call.agencyId,
@@ -477,9 +489,8 @@ router.post('/:id/retry', requireRole('PRODUCER', 'AGENCY_MANAGER', 'AGENCY_OWNE
   try {
     const call = await prisma.call.findUnique({ where: { id: req.params.id } });
     if (!call) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
-      return res.status(403).json({ success: false, error: 'FORBIDDEN' });
-    }
+    const access = authorizeCallAccess(req, call);
+    if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
     if (call.status !== 'FAILED') {
       return res.status(409).json({ success: false, error: 'NOT_RETRYABLE', message: `Call is currently ${call.status}, only FAILED calls can be retried.` });
     }
@@ -503,9 +514,8 @@ router.post('/:id/review', requireRole('AGENCY_MANAGER', 'AGENCY_OWNER', 'PLATFO
 
     const call = await prisma.call.findUnique({ where: { id: req.params.id }, include: { analysis: true } });
     if (!call || !call.analysis) return res.status(404).json({ success: false, error: 'NOT_FOUND' });
-    if (req.user.role !== 'PLATFORM_OWNER' && call.agencyId !== req.user.agencyId) {
-      return res.status(403).json({ success: false, error: 'FORBIDDEN' });
-    }
+    const access = authorizeCallAccess(req, call);
+    if (!access.ok) return res.status(access.status).json({ success: false, error: access.error });
 
     const updated = await prisma.callAnalysis.update({
       where: { callId: call.id },

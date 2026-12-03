@@ -20,6 +20,8 @@ const app = require('../app');
 
 const suffix = Date.now();
 let agencyId, ownerId, producerId, ownerCookie, producerCookie, server, port, baseUrl;
+let otherProducerId, otherProducerCookie;
+let otherAgencyId, otherAgencyOwnerId, otherAgencyOwnerCookie;
 const callIds = [];
 
 const VALID_ANALYSIS = {
@@ -123,6 +125,20 @@ before(async () => {
   producerId = producer.id;
   producerCookie = `evenflow_session=${(await createSession(producerId)).rawToken}`;
 
+  const otherProducer = await prisma.user.create({
+    data: { email: `call-burn-other-producer-${suffix}@test.local`, passwordHash: hash, firstName: 'Other', lastName: 'Producer', role: 'PRODUCER', agencyId, status: 'ACTIVE' },
+  });
+  otherProducerId = otherProducer.id;
+  otherProducerCookie = `evenflow_session=${(await createSession(otherProducerId)).rawToken}`;
+
+  const otherAgency = await prisma.agency.create({ data: { name: `Call Burn Other Agency ${suffix}`, coachingEnabled: true } });
+  otherAgencyId = otherAgency.id;
+  const otherAgencyOwner = await prisma.user.create({
+    data: { email: `call-burn-other-agency-owner-${suffix}@test.local`, passwordHash: hash, firstName: 'OtherAgency', lastName: 'Owner', role: 'AGENCY_OWNER', agencyId: otherAgencyId, status: 'ACTIVE' },
+  });
+  otherAgencyOwnerId = otherAgencyOwner.id;
+  otherAgencyOwnerCookie = `evenflow_session=${(await createSession(otherAgencyOwnerId)).rawToken}`;
+
   process.env.ANTHROPIC_API_KEY = 'test-key-not-real';
 
   await new Promise((resolve) => { server = http.createServer(app).listen(0, '127.0.0.1', resolve); });
@@ -141,9 +157,10 @@ after(async () => {
   await prisma.dataDestructionAudit.deleteMany({ where: { callId: { in: callIds } } });
   await prisma.call.deleteMany({ where: { id: { in: callIds } } });
   await prisma.aiUsageLog.deleteMany({ where: { agencyId } });
-  await prisma.session.deleteMany({ where: { userId: { in: [ownerId, producerId] } } });
-  await prisma.user.deleteMany({ where: { id: { in: [ownerId, producerId] } } });
+  await prisma.session.deleteMany({ where: { userId: { in: [ownerId, producerId, otherProducerId, otherAgencyOwnerId] } } });
+  await prisma.user.deleteMany({ where: { id: { in: [ownerId, producerId, otherProducerId, otherAgencyOwnerId] } } });
   await prisma.agency.delete({ where: { id: agencyId } });
+  await prisma.agency.delete({ where: { id: otherAgencyId } });
   await new Promise((resolve) => server.close(resolve));
   await prisma.$disconnect();
 });
@@ -297,4 +314,65 @@ test('a call that fails because no AI provider is configured keeps both its tran
   } finally {
     if (original) process.env.ANTHROPIC_API_KEY = original;
   }
+});
+
+// A real call recording/transcript is at least as sensitive as a Lead
+// record, which already gets this exact rule via leads.js's
+// authorizeLeadAccess (a PRODUCER is confined to their own records, never
+// just "anyone in the agency"). These confirm routes/calls.js's
+// authorizeCallAccess applies the same rule, across every route that
+// takes a call id.
+test('a producer cannot view, hear, retry, or edit another producer\'s call in the same agency', async () => {
+  const call = await uploadCall(producerCookie);
+  await waitForStatus(call.id, ['FAILED']); // no transcription provider configured in this test env
+
+  const getRes = await fetch(`${baseUrl}/api/calls/${call.id}`, { headers: { Cookie: otherProducerCookie } });
+  assert.equal(getRes.status, 403);
+
+  const audioRes = await fetch(`${baseUrl}/api/calls/${call.id}/audio`, { headers: { Cookie: otherProducerCookie } });
+  assert.equal(audioRes.status, 403);
+
+  const retryRes = await fetch(`${baseUrl}/api/calls/${call.id}/retry`, { method: 'POST', headers: { Cookie: otherProducerCookie } });
+  assert.equal(retryRes.status, 403);
+
+  const transcriptRes = await fetch(`${baseUrl}/api/calls/${call.id}/transcript`, {
+    method: 'PATCH',
+    headers: { Cookie: otherProducerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transcript: 'someone else trying to enter this producer\'s transcript' }),
+  });
+  assert.equal(transcriptRes.status, 403);
+
+  const videoRes = await fetch(`${baseUrl}/api/calls/${call.id}/video`, {
+    method: 'PATCH',
+    headers: { Cookie: otherProducerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bunnyVideoId: 'not-mine' }),
+  });
+  assert.equal(videoRes.status, 403);
+});
+
+test('a producer can still fully view, hear, and act on their own call', async () => {
+  const call = await uploadCall(producerCookie);
+
+  const getRes = await fetch(`${baseUrl}/api/calls/${call.id}`, { headers: { Cookie: producerCookie } });
+  assert.equal(getRes.status, 200);
+
+  const audioRes = await fetch(`${baseUrl}/api/calls/${call.id}/audio`, { headers: { Cookie: producerCookie } });
+  assert.equal(audioRes.status, 200);
+});
+
+test('an agency owner/manager can still view any producer\'s call within their own agency', async () => {
+  const call = await uploadCall(producerCookie);
+
+  const getRes = await fetch(`${baseUrl}/api/calls/${call.id}`, { headers: { Cookie: ownerCookie } });
+  assert.equal(getRes.status, 200);
+});
+
+test('no role can reach a call belonging to a different agency', async () => {
+  const call = await uploadCall(producerCookie);
+
+  const ownerRes = await fetch(`${baseUrl}/api/calls/${call.id}`, { headers: { Cookie: otherAgencyOwnerCookie } });
+  assert.equal(ownerRes.status, 403);
+
+  const audioRes = await fetch(`${baseUrl}/api/calls/${call.id}/audio`, { headers: { Cookie: otherAgencyOwnerCookie } });
+  assert.equal(audioRes.status, 403);
 });
