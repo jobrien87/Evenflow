@@ -25,6 +25,12 @@
 // a failed or unverified attempt stays retryable (lib/privacyCleanupJob.js
 // retries it) instead of silently leaving a stray file/transcript behind
 // with only a console.error as a trace.
+//
+// Phase 6 threads the transcription provider's real segment timestamps
+// (when it returns any) through to analyzeTranscript() so it can anchor
+// coaching_moments to a real moment in the call — Call.transcriptSegments
+// is destroyed at the exact same time as transcript (lib/dataDestruction.js),
+// never retained a moment longer.
 
 const { prisma } = require('../lib/db');
 const { read } = require('../lib/storage');
@@ -37,6 +43,7 @@ const { destroyCallData, destroyTarget, forceDestroyPrivacyHold } = require('../
 const { estimateCostMicros } = require('../lib/aiCost');
 const { notifyUser, notifyPlatformOwners } = require('../lib/notifications');
 const { computeProducerScore, computeAgencyScore } = require('../lib/flowScore');
+const { autoAssignDrillForProducer } = require('../lib/autoDrillAssignment');
 
 async function setStatus(callId, status, extra = {}) {
   return prisma.call.update({ where: { id: callId }, data: { status, ...extra } });
@@ -112,7 +119,7 @@ async function runAnalysis(callId) {
 
   let analysisResult;
   try {
-    analysisResult = await analyzeTranscript(call.transcript);
+    analysisResult = await analyzeTranscript(call.transcript, call.transcriptSegments);
   } catch (err) {
     await setStatus(callId, 'FAILED', {
       failureReason: `Call analysis failed: ${err.message}. The transcript is preserved and this can be retried.`,
@@ -143,6 +150,8 @@ async function runAnalysis(callId) {
       coachingOpportunities: a.coaching_opportunities,
       overallScore: a.overall_score,
       dimensionScores: a.dimension_scores,
+      dimensionApplicability: a.dimension_applicability || null,
+      coachingMoments: a.coaching_moments || [],
       reviewRecommended: a.review_recommended,
       reviewReason: a.review_reason || null,
       aiModel: analysisResult.model,
@@ -181,6 +190,13 @@ async function runAnalysis(callId) {
     computeProducerScore(call.uploadedById),
     computeAgencyScore(call.agencyId),
   ]).catch((err) => console.error('[flowScore] recompute after call analysis failed', err.message));
+
+  // Same non-blocking, fire-and-forget treatment — a newly analyzed call
+  // is exactly when a producer's real weakest coaching category might
+  // newly cross the threshold, so check and auto-assign now rather than
+  // waiting for a human to notice.
+  autoAssignDrillForProducer(call.uploadedById, call.agencyId)
+    .catch((err) => console.error('[autoDrillAssignment] failed after call analysis', err.message));
 
   await notifyUser({
     userId: call.uploadedById,
@@ -226,10 +242,23 @@ async function processCall(callId) {
     const deterministicallyRedacted = redactTranscript(transcriptionResult.transcript);
     const contextual = await redactTranscriptContextual(deterministicallyRedacted);
 
+    // Segments (Phase 6: timestamp-anchored coaching moments) only exist
+    // when the provider actually returned them (whisper-1's verbose_json;
+    // null otherwise — never fabricated). Each segment's own text gets at
+    // least the same deterministic regex pass the full transcript does —
+    // this is supplementary structured data, not a second independently-
+    // validated copy, so it doesn't go through the contextual pass or the
+    // privacy validator on its own; analyzeTranscript() redacts it again
+    // defensively right before use anyway.
+    const transcriptSegments = Array.isArray(transcriptionResult.segments)
+      ? transcriptionResult.segments.map((seg) => ({ start: seg.start, end: seg.end, text: redactTranscript(seg.text || '') }))
+      : null;
+
     if (!(await setStatusIfCurrently(callId, ['TRANSCRIBING'], 'TRANSCRIBED', {
       transcript: contextual.transcript,
       transcriptProvider: transcriptionResult.provider,
       contextualRedactionApplied: contextual.available,
+      transcriptSegments,
     }))) return;
 
     await runAnalysis(callId);

@@ -27,9 +27,23 @@ const CATEGORIES = [
   { title: 'Call Control', dimensions: ['Professionalism'], weight: 8 },
 ];
 
+// A dimension this call's analysis explicitly marked NOT_APPLICABLE or
+// INSUFFICIENT_EVIDENCE (lib/callAnalysis.js's DIMENSION_APPLICABILITY_VALUES)
+// never contributes to any average here — it would otherwise unfairly
+// penalize (or inflate) a score the call never gave real evidence for.
+// dimensionApplicability is optional for backward compatibility: a call
+// analyzed before Phase 6 has no such map at all, and an absent entry for
+// a given dimension (old or new) is treated as SCORED, exactly the
+// behavior every such call already had.
+function isDimensionScoreable(dimension, dimensionApplicability) {
+  const applicability = dimensionApplicability?.[dimension];
+  return !applicability || applicability === 'SCORED';
+}
+
 // One call's dimensionScores -> { drillScore, categoryScores } — null if
-// there's nothing scoreable yet (e.g. analysis not complete).
-function computeDrillScore(dimensionScores) {
+// there's nothing scoreable yet (e.g. analysis not complete, or every
+// dimension in every category was marked not applicable/insufficient).
+function computeDrillScore(dimensionScores, dimensionApplicability = null) {
   if (!dimensionScores || typeof dimensionScores !== 'object') return null;
 
   const categoryScores = [];
@@ -37,7 +51,10 @@ function computeDrillScore(dimensionScores) {
   let totalWeight = 0;
 
   for (const { title, dimensions, weight } of CATEGORIES) {
-    const values = dimensions.map((d) => dimensionScores[d]).filter((v) => typeof v === 'number');
+    const values = dimensions
+      .filter((d) => isDimensionScoreable(d, dimensionApplicability))
+      .map((d) => dimensionScores[d])
+      .filter((v) => typeof v === 'number');
     if (values.length === 0) continue;
     const avg = values.reduce((a, b) => a + b, 0) / values.length;
     categoryScores.push({ category: title, score: Math.round(avg) });
@@ -74,13 +91,13 @@ async function computeCoachingBreakdown({ prisma, agencyId, userId, from, to }) 
       status: 'COMPLETE',
       createdAt: { gte: from, lte: to },
     },
-    include: { analysis: { select: { overallScore: true, dimensionScores: true } } },
+    include: { analysis: { select: { overallScore: true, dimensionScores: true, dimensionApplicability: true } } },
     orderBy: { createdAt: 'asc' },
   });
 
   const scored = calls
     .filter((c) => c.analysis)
-    .map((c) => ({ call: c, drill: computeDrillScore(c.analysis.dimensionScores) }))
+    .map((c) => ({ call: c, drill: computeDrillScore(c.analysis.dimensionScores, c.analysis.dimensionApplicability) }))
     .filter((r) => r.drill);
 
   if (scored.length === 0) {

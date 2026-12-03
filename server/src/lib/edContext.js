@@ -170,7 +170,7 @@ async function buildBriefingContext(user) {
   const recentProductUpdates = await getRecentForRole(user.role, { sinceDate: since, limit: 5 });
 
   if (user.role === 'PRODUCER') {
-    const [newLeads, newSales, currentSnapshot, priorSnapshot, goal] = await Promise.all([
+    const [newLeads, newSales, currentSnapshot, priorSnapshot, goal, recentDrillAssignment] = await Promise.all([
       prisma.lead.count({ where: { assignedToId: user.id, receivedAt: { gte: since } } }),
       // Same real Sale/Historical-Data-based count computeGoalActual
       // ('sales') uses everywhere else — a Lead reaching SOLD posts no
@@ -182,6 +182,16 @@ async function buildBriefingContext(user) {
       prisma.flowScoreSnapshot.findFirst({ where: { subjectType: 'USER', subjectId: user.id }, orderBy: { computedAt: 'desc' } }),
       prisma.flowScoreSnapshot.findFirst({ where: { subjectType: 'USER', subjectId: user.id, computedAt: { lte: since } }, orderBy: { computedAt: 'desc' } }),
       prisma.goal.findFirst({ where: { userId: user.id, metric: 'sales', periodStart: { lte: now }, periodEnd: { gte: now } } }),
+      // The most recent still-open drill assignment — whether a human
+      // assigned it or lib/autoDrillAssignment.js did automatically after
+      // a call analysis revealed a real weak category. Null the moment
+      // it's started/completed, so Ed only nudges about something
+      // genuinely still outstanding, never one already acted on.
+      prisma.trainingAssignment.findFirst({
+        where: { userId: user.id, status: 'ASSIGNED' },
+        orderBy: { assignedAt: 'desc' },
+        include: { course: { select: { title: true } } },
+      }),
     ]);
 
     let goalPace = null;
@@ -199,6 +209,9 @@ async function buildBriefingContext(user) {
       flowScoreDelta: currentSnapshot && priorSnapshot ? currentSnapshot.score - priorSnapshot.score : null,
       goalPace,
       recentProductUpdates,
+      recentDrillAssignment: recentDrillAssignment
+        ? { courseTitle: recentDrillAssignment.course.title, assignedAt: recentDrillAssignment.assignedAt }
+        : null,
     };
   }
 

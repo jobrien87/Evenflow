@@ -73,7 +73,7 @@ router.get('/', async (req, res, next) => {
       where,
       include: {
         uploadedBy: { select: { id: true, firstName: true, lastName: true } },
-        analysis: { select: { overallScore: true, reviewRecommended: true, dimensionScores: true } },
+        analysis: { select: { overallScore: true, reviewRecommended: true, dimensionScores: true, dimensionApplicability: true } },
       },
       orderBy: { createdAt: 'desc' },
       take: 100,
@@ -83,7 +83,7 @@ router.get('/', async (req, res, next) => {
     // a second analysis pass. See lib/callScoring.js.
     const callsWithDrillScore = calls.map((call) => presentCall({
       ...call,
-      drillScore: call.analysis ? computeDrillScore(call.analysis.dimensionScores)?.drillScore ?? null : null,
+      drillScore: call.analysis ? computeDrillScore(call.analysis.dimensionScores, call.analysis.dimensionApplicability)?.drillScore ?? null : null,
     }));
 
     return res.json({ success: true, calls: callsWithDrillScore });
@@ -158,14 +158,14 @@ router.get('/producer-profile/:userId', requireRole('AGENCY_MANAGER', 'AGENCY_OW
       computeCoachingBreakdown({ prisma, agencyId: target.agencyId, userId: target.id, from, to }),
       prisma.call.findMany({
         where: { uploadedById: target.id, ...(target.agencyId ? { agencyId: target.agencyId } : {}), createdAt: { gte: from, lte: to } },
-        include: { analysis: { select: { overallScore: true, dimensionScores: true, strengths: true, coachingOpportunities: true, reviewRecommended: true, managerOverrideScore: true } } },
+        include: { analysis: { select: { overallScore: true, dimensionScores: true, dimensionApplicability: true, strengths: true, coachingOpportunities: true, reviewRecommended: true, managerOverrideScore: true } } },
         orderBy: { createdAt: 'desc' },
         take: 200,
       }),
     ]);
 
     const recentCalls = calls.map((c) => {
-      const drill = c.analysis ? computeDrillScore(c.analysis.dimensionScores) : null;
+      const drill = c.analysis ? computeDrillScore(c.analysis.dimensionScores, c.analysis.dimensionApplicability) : null;
       return {
         id: c.id,
         filename: c.filename,

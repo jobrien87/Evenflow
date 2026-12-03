@@ -98,6 +98,70 @@ test('analyzeTranscript redacts obvious PII from the transcript before it ever r
   assert.ok(sentTranscript.includes('[REDACTED-CARD]'));
 });
 
+test('analyzeTranscript with segments sends a timestamped transcript and parses real coaching_moments', async (t) => {
+  process.env.ANTHROPIC_API_KEY = 'test-key-not-real';
+  let sentBody;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    sentBody = JSON.parse(options.body);
+    return {
+      ok: true,
+      json: async () => ({
+        content: [{ type: 'text', text: JSON.stringify({
+          ...VALID_ANALYSIS,
+          dimension_applicability: Object.fromEntries(Object.keys(VALID_ANALYSIS.dimension_scores).map((d) => [d, 'SCORED'])),
+          coaching_moments: [{ timestamp_seconds: 5, dimension: 'Objection Handling', type: 'MISSED_OPPORTUNITY', note: 'Did not address the price concern directly.' }],
+        }) }],
+        usage: { input_tokens: 500, output_tokens: 300 },
+      }),
+    };
+  });
+
+  const segments = [
+    { start: 0, end: 4.9, text: 'producer: hi, thanks for calling.' },
+    { start: 5, end: 9.5, text: 'customer: the price seems high.' },
+  ];
+  const result = await analyzeTranscript('producer: hi, thanks for calling. customer: the price seems high.', segments);
+
+  assert.equal(result.available, true);
+  const sentTranscript = sentBody.messages[0].content;
+  assert.ok(sentTranscript.includes('[00:00] producer: hi, thanks for calling.'));
+  assert.ok(sentTranscript.includes('[00:05] customer: the price seems high.'));
+  assert.equal(result.analysis.coaching_moments.length, 1);
+  assert.equal(result.analysis.coaching_moments[0].timestamp_seconds, 5);
+  assert.equal(result.analysis.dimension_applicability.Opening, 'SCORED');
+});
+
+test('analyzeTranscript without segments sends a flat transcript and never fabricates coaching_moments', async (t) => {
+  process.env.ANTHROPIC_API_KEY = 'test-key-not-real';
+  let sentBody;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    sentBody = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ content: [{ type: 'text', text: JSON.stringify(VALID_ANALYSIS) }], usage: { input_tokens: 500, output_tokens: 300 } }) };
+  });
+
+  const result = await analyzeTranscript('producer: hi, this is...');
+  assert.equal(result.available, true);
+  const sentTranscript = sentBody.messages[0].content;
+  assert.ok(!sentTranscript.includes('['), 'a flat transcript must never gain fabricated timestamp brackets');
+  assert.equal(result.analysis.coaching_moments, undefined);
+});
+
+test('analyzeTranscript redacts PII inside each segment before building the timestamped prompt', async (t) => {
+  process.env.ANTHROPIC_API_KEY = 'test-key-not-real';
+  let sentBody;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    sentBody = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ content: [{ type: 'text', text: JSON.stringify(VALID_ANALYSIS) }], usage: { input_tokens: 500, output_tokens: 300 } }) };
+  });
+
+  const segments = [{ start: 0, end: 5, text: 'Customer: my SSN is 123-45-6789 for verification.' }];
+  await analyzeTranscript('Customer: my SSN is 123-45-6789 for verification.', segments);
+
+  const sentTranscript = sentBody.messages[0].content;
+  assert.ok(!sentTranscript.includes('123-45-6789'));
+  assert.ok(sentTranscript.includes('[REDACTED-SSN]'));
+});
+
 test('analyzeTranscript redacts PII the model echoes back in its own output (defense in depth)', async (t) => {
   process.env.ANTHROPIC_API_KEY = 'test-key-not-real';
   // A real LLM is only ever given a redacted transcript, but nothing

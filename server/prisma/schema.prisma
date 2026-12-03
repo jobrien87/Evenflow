@@ -2088,6 +2088,17 @@ model Call {
   // was configured, which the privacy validator below also needs to know
   // when it judges how much to trust a "clean" result.
   contextualRedactionApplied Boolean   @default(false)
+  // Per-segment {start, end, text} from the transcription provider (only
+  // populated when it returns real timestamps — whisper-1's verbose_json;
+  // null for a manually-entered transcript or any provider/response that
+  // doesn't return segments). Each segment's text has at minimum the
+  // deterministic redaction pass applied (lib/transcriptRedaction.js) —
+  // this is supplementary structured data for CallAnalysis's
+  // coachingMoments to reference real timestamps against, never a second,
+  // independently-validated copy of the transcript. Nulled out at the
+  // exact same moment transcript is (see lib/dataDestruction.js) — same
+  // privacy guarantee, same timing, no separate retention window.
+  transcriptSegments         Json?
   // Set once lib/privacyValidation.js's independent second-pass validator
   // has run. A non-empty privacyValidationFindings means the validator
   // found PII still present — status moves to PRIVACY_HOLD instead of
@@ -2163,6 +2174,23 @@ model CallAnalysis {
   coachingOpportunities  Json
   overallScore           Int
   dimensionScores        Json
+  // Per-dimension applicability — 'SCORED' | 'NOT_APPLICABLE' |
+  // 'INSUFFICIENT_EVIDENCE' (lib/callAnalysis.js's
+  // DIMENSION_APPLICABILITY_VALUES). Null for any call analyzed before
+  // this existed — lib/callScoring.js treats an absent entry for a given
+  // dimension as 'SCORED' so older rows keep behaving exactly as before,
+  // nothing silently changes for them. A dimension marked
+  // NOT_APPLICABLE or INSUFFICIENT_EVIDENCE is excluded from every
+  // weighted average callScoring.js computes, rather than unfairly
+  // penalizing (or inflating) a score the call never gave real evidence
+  // for.
+  dimensionApplicability Json?
+  // Timestamp-anchored coaching moments — [{ timestampSeconds, dimension,
+  // type, note }], generated only when the call had real segment
+  // timestamps (Call.transcriptSegments) to anchor them to; empty array
+  // otherwise, never fabricated. See lib/callAnalysis.js's
+  // COACHING_MOMENT_TYPES.
+  coachingMoments        Json?
   reviewRecommended      Boolean  @default(false)
   reviewReason           String?
   aiModel                String

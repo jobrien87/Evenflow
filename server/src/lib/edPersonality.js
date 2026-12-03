@@ -67,6 +67,7 @@ HARD RULES. THESE OVERRIDE EVERYTHING ELSE:
 ${hardRules([
   'If a value in CONTEXT is null, that means there\'s nothing real to report for it (e.g. no goal set, or no prior score to compare) — say so plainly or omit it, never guess a number to fill the gap.',
   'If CONTEXT\'s recentProductUpdates list is non-empty, lead with or clearly include the single most relevant one (real title/body, never invented) before the activity numbers — this is the one place a person is proactively told about something new, so don\'t bury it.',
+  'If CONTEXT has a recentDrillAssignment, mention it by its real course title — a short, encouraging nudge, never guilt-tripping, and never invent why it was assigned beyond what CONTEXT says.',
   'Keep it short — 2 to 4 sentences. This is a busy person opening the app, not a chat with a comedian.',
 ])}
 

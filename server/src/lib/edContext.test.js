@@ -69,6 +69,29 @@ test('buildBriefingContext (PRODUCER): newSales counts a real Sale, never a bare
   assert.equal(afterReal.newSales, 1, 'the one real Sale must count exactly once');
 });
 
+test('buildBriefingContext (PRODUCER): surfaces the most recent still-open drill assignment, real or auto-assigned, and nothing once it is started/completed', async () => {
+  const course = await prisma.trainingCourse.create({ data: { title: `Ed Context Drill ${suffix}`, isActive: true } });
+  try {
+    const noneYet = await buildBriefingContext(producerUser);
+    assert.equal(noneYet.recentDrillAssignment, null);
+
+    const assignment = await prisma.trainingAssignment.create({
+      data: { courseId: course.id, userId: producerId, status: 'ASSIGNED', assignedById: null },
+    });
+
+    const withAssignment = await buildBriefingContext(producerUser);
+    assert.ok(withAssignment.recentDrillAssignment);
+    assert.equal(withAssignment.recentDrillAssignment.courseTitle, course.title);
+
+    await prisma.trainingAssignment.update({ where: { id: assignment.id }, data: { status: 'IN_PROGRESS' } });
+    const afterStarted = await buildBriefingContext(producerUser);
+    assert.equal(afterStarted.recentDrillAssignment, null, 'a started assignment is no longer "open" and must not keep being nudged about');
+  } finally {
+    await prisma.trainingAssignment.deleteMany({ where: { userId: producerId, courseId: course.id } });
+    await prisma.trainingCourse.delete({ where: { id: course.id } });
+  }
+});
+
 test('buildBriefingContext (AGENCY_OWNER): newSales is agency-wide and also Sale-based, never a disposition-event count', async () => {
   const owner = await prisma.user.create({
     data: { email: `edctx-owner-${suffix}@test.local`, firstName: 'Ed', lastName: 'Owner', role: 'AGENCY_OWNER', agencyId, status: 'ACTIVE' },

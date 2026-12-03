@@ -92,7 +92,10 @@ function deterministicBriefing(context) {
     const paceLine = context.goalPace
       ? ` You're at ${context.goalPace.actual}/${context.goalPace.target} on your sales goal.`
       : '';
-    return `Since your last briefing: ${context.newLeads} new lead(s), ${context.newSales} sale(s).${scoreLine}${paceLine}${updateLine}`;
+    const drillLine = context.recentDrillAssignment
+      ? ` You have an open drill: "${context.recentDrillAssignment.courseTitle}".`
+      : '';
+    return `Since your last briefing: ${context.newLeads} new lead(s), ${context.newSales} sale(s).${scoreLine}${paceLine}${drillLine}${updateLine}`;
   }
   if (context.role === 'AGENCY_OWNER') {
     const scoreLine = context.flowScoreDelta !== null && context.flowScoreDelta !== undefined

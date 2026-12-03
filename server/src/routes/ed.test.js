@@ -74,6 +74,17 @@ test('deterministicBriefing reports a real Flow Score delta for a PRODUCER, neve
   assert.match(briefing, /4\/10/);
 });
 
+test('deterministicBriefing mentions a real open drill assignment by its course title, and omits the line entirely when there is none', () => {
+  const withDrill = deterministicBriefing({
+    role: 'PRODUCER', newLeads: 1, newSales: 0,
+    recentDrillAssignment: { courseTitle: 'Objection Handling', assignedAt: new Date() },
+  });
+  assert.match(withDrill, /open drill: "Objection Handling"/);
+
+  const withoutDrill = deterministicBriefing({ role: 'PRODUCER', newLeads: 1, newSales: 0, recentDrillAssignment: null });
+  assert.ok(!withoutDrill.includes('open drill'));
+});
+
 test('deterministicBriefing omits the score line when there is no prior snapshot to compare (never fabricates a delta)', () => {
   const briefing = deterministicBriefing({
     role: 'PRODUCER',

@@ -150,6 +150,62 @@ test('destroyTarget verifiably nulls the transcript', async () => {
   assert.ok(dbCall.transcriptDiscardedAt);
 });
 
+test('destroyTarget nulls transcriptSegments in lockstep with transcript — no separate retention window', async () => {
+  const call = await prisma.call.create({
+    data: {
+      agencyId, uploadedById: producerId, filename: 'segments-test.wav', status: 'TRANSCRIBED',
+      transcript: 'producer: hello there.',
+      transcriptSegments: [{ start: 0, end: 2, text: 'producer: hello there.' }],
+    },
+  });
+  callIds.push(call.id);
+
+  await destroyTarget(call.id, 'TRANSCRIPT');
+  const dbCall = await prisma.call.findUnique({ where: { id: call.id } });
+  assert.equal(dbCall.transcript, null);
+  assert.equal(dbCall.transcriptSegments, null);
+});
+
+test('runAnalysis with real segment timestamps persists coachingMoments and dimensionApplicability onto CallAnalysis', async (t) => {
+  const call = await prisma.call.create({
+    data: {
+      agencyId, uploadedById: producerId, filename: 'moments-test.wav', status: 'TRANSCRIBED',
+      transcript: 'producer: hi, thanks for calling. customer: the price seems high.',
+      transcriptSegments: [
+        { start: 0, end: 4.9, text: 'producer: hi, thanks for calling.' },
+        { start: 5, end: 9, text: 'customer: the price seems high.' },
+      ],
+    },
+  });
+  callIds.push(call.id);
+
+  t.mock.method(global, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (body.system.includes('privacy compliance auditor')) {
+      return { ok: true, json: async () => ({ content: [{ type: 'text', text: JSON.stringify({ clean: true, findings: [] }) }], usage: { input_tokens: 100, output_tokens: 50 } }) };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        content: [{ type: 'text', text: JSON.stringify({
+          ...VALID_ANALYSIS,
+          dimension_applicability: Object.fromEntries(Object.keys(VALID_ANALYSIS.dimension_scores).map((d) => [d, 'SCORED'])),
+          coaching_moments: [{ timestamp_seconds: 5, dimension: 'Objection Handling', type: 'MISSED_OPPORTUNITY', note: 'Did not directly address the price concern.' }],
+        }) }],
+        usage: { input_tokens: 500, output_tokens: 300 },
+      }),
+    };
+  });
+
+  await runAnalysis(call.id);
+
+  const after2 = await prisma.call.findUnique({ where: { id: call.id }, include: { analysis: true } });
+  assert.equal(after2.status, 'COMPLETE');
+  assert.equal(after2.analysis.coachingMoments.length, 1);
+  assert.equal(after2.analysis.coachingMoments[0].timestamp_seconds, 5);
+  assert.equal(after2.analysis.dimensionApplicability.Opening, 'SCORED');
+});
+
 test('forceDestroyPrivacyHold destroys both targets and moves a PRIVACY_HOLD call to FAILED, but is a no-op status-wise on a call that is not in PRIVACY_HOLD', async (t) => {
   const { save } = require('../lib/storage');
   const storageKey = await save(Buffer.from('fake audio bytes'), 'test.wav');

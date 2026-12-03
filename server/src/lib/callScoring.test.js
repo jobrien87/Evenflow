@@ -45,6 +45,33 @@ test('computeDrillScore skips a category with no matching dimension data present
   assert.equal(result.drillScore, 70);
 });
 
+test('computeDrillScore excludes a NOT_APPLICABLE/INSUFFICIENT_EVIDENCE dimension from its category average, never silently counting it', () => {
+  const dimensionScores = { 'Next-Step Clarity': 90, 'Cross-Sell Awareness': 10 };
+  // Without applicability info, both count — pulls the category average down.
+  const withoutApplicability = computeDrillScore(dimensionScores);
+  const followUp1 = withoutApplicability.categoryScores.find((c) => c.category === 'Follow-Up & Pipeline');
+  assert.equal(followUp1.score, 50); // (90+10)/2
+
+  // Cross-Sell Awareness marked not applicable (e.g. a pure billing call) —
+  // the category average must be based on Next-Step Clarity alone.
+  const withApplicability = computeDrillScore(dimensionScores, { 'Cross-Sell Awareness': 'NOT_APPLICABLE' });
+  const followUp2 = withApplicability.categoryScores.find((c) => c.category === 'Follow-Up & Pipeline');
+  assert.equal(followUp2.score, 90);
+});
+
+test('computeDrillScore treats a dimension missing from dimensionApplicability as SCORED (backward compatible with pre-Phase-6 analyses)', () => {
+  const dimensionScores = { Opening: 80, Rapport: 60 };
+  // dimensionApplicability present but says nothing about Opening/Rapport —
+  // must behave exactly as if it were entirely absent.
+  const result = computeDrillScore(dimensionScores, { 'Objection Handling': 'INSUFFICIENT_EVIDENCE' });
+  assert.equal(result.categoryScores[0].score, 70);
+});
+
+test('computeDrillScore returns null when every dimension in every category is excluded by applicability', () => {
+  const result = computeDrillScore({ Opening: 80, Rapport: 60 }, { Opening: 'NOT_APPLICABLE', Rapport: 'INSUFFICIENT_EVIDENCE' });
+  assert.equal(result, null);
+});
+
 // Real-database integration test for computeCoachingBreakdown — matching
 // this app's "never mock the database for real logic" convention (see
 // flowScore.test.js, agencyChat.test.js).

@@ -38,11 +38,14 @@ async function destroyTarget(callId, targetType) {
         verified = true; // nothing to destroy — already gone
       }
     } else {
-      if (call.transcript !== null) {
-        await prisma.call.update({ where: { id: callId }, data: { transcript: null } });
+      // transcriptSegments is destroyed in lockstep with transcript —
+      // same privacy guarantee, same timing, no separate retention
+      // window for the timestamped copy.
+      if (call.transcript !== null || call.transcriptSegments !== null) {
+        await prisma.call.update({ where: { id: callId }, data: { transcript: null, transcriptSegments: null } });
       }
-      const after = await prisma.call.findUnique({ where: { id: callId }, select: { transcript: true } });
-      verified = after ? after.transcript === null : true;
+      const after = await prisma.call.findUnique({ where: { id: callId }, select: { transcript: true, transcriptSegments: true } });
+      verified = after ? after.transcript === null && after.transcriptSegments === null : true;
     }
   } catch (err) {
     lastError = err.message;
