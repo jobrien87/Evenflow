@@ -1,14 +1,23 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/AuthContext';
-import { Card, StatTile, SectionHeader, DateRangeFilter } from '../ui';
+import { Card, Badge, StatTile, SectionHeader, DateRangeFilter } from '../ui';
 import { resolveDateRange } from '../lib/dateRange';
 import CoachingBreakdownResult from './CoachingBreakdownResult';
 import CoachingVideoTheater from './CoachingVideoTheater';
 
 export const STATUS_COLOR = {
   UPLOADED: 'var(--text-secondary)', QUEUED: 'var(--text-secondary)', TRANSCRIBING: 'var(--warning)', TRANSCRIBED: 'var(--warning)',
-  ANALYZING: 'var(--warning)', COMPLETE: 'var(--accent)', FAILED: 'var(--danger)',
+  ANALYZING: 'var(--warning)', COMPLETE: 'var(--accent)', FAILED: 'var(--danger)', PRIVACY_HOLD: 'var(--danger)',
+};
+
+export const CALL_SOURCE_LABEL = {
+  MANUAL_UPLOAD: 'Manual upload',
+  BROWSER_EXTENSION: 'Call Intelligence extension',
+  PHONE_SYSTEM: 'Phone system',
+  API_IMPORT: 'API import',
+  WEBHOOK: 'Webhook',
+  OTHER: 'Other',
 };
 
 const COACHING_PERIODS = [
@@ -294,13 +303,58 @@ export function ObjectionsList({ items }) {
   );
 }
 
-export function ScoreGrid({ scores }) {
+// applicability is optional (absent for any call analyzed before Phase 6)
+// — a dimension marked NOT_APPLICABLE or INSUFFICIENT_EVIDENCE shows that
+// honestly instead of a number that was never really earned or penalized;
+// lib/callScoring.js already excludes it from every aggregate the same way.
+const APPLICABILITY_LABEL = { NOT_APPLICABLE: 'N/A', INSUFFICIENT_EVIDENCE: 'Not enough evidence' };
+
+export function ScoreGrid({ scores, applicability }) {
   return (
     <div style={s.scoreGrid}>
-      {Object.entries(scores || {}).map(([dim, score]) => (
-        <div key={dim} style={s.scoreCell}>
-          <div style={s.scoreCellValue}>{score}</div>
-          <div style={s.scoreCellLabel}>{dim}</div>
+      {Object.entries(scores || {}).map(([dim, score]) => {
+        const notScored = applicability?.[dim] && applicability[dim] !== 'SCORED';
+        return (
+          <div key={dim} style={{ ...s.scoreCell, ...(notScored ? s.scoreCellMuted : {}) }}>
+            <div style={s.scoreCellValue}>{notScored ? '—' : score}</div>
+            <div style={s.scoreCellLabel}>{dim}</div>
+            {notScored && <div style={s.scoreCellApplicability}>{APPLICABILITY_LABEL[applicability[dim]]}</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const COACHING_MOMENT_TONE = {
+  STRENGTH: 'accent',
+  GREAT_QUESTION: 'accent',
+  MISSED_OPPORTUNITY: 'warning',
+  WEAK_TRANSITION: 'warning',
+  OBJECTION_HANDLING: 'neutral',
+};
+
+function fmtMomentTimestamp(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(total / 60);
+  const s2 = total % 60;
+  return `${m}:${String(s2).padStart(2, '0')}`;
+}
+
+// Only ever populated when the call's transcript had real segment
+// timestamps to anchor to (lib/callAnalysis.js) — an empty/absent array
+// means exactly that, never "loading."
+export function CoachingMomentsList({ moments }) {
+  if (!moments || moments.length === 0) return null;
+  const sorted = [...moments].sort((a, b) => a.timestamp_seconds - b.timestamp_seconds);
+  return (
+    <div style={s.momentsList}>
+      {sorted.map((m, i) => (
+        <div key={i} style={s.momentRow}>
+          <span style={s.momentTimestamp}>{fmtMomentTimestamp(m.timestamp_seconds)}</span>
+          <Badge tone={COACHING_MOMENT_TONE[m.type] || 'neutral'}>{(m.type || '').replaceAll('_', ' ')}</Badge>
+          <span style={s.momentDimension}>{m.dimension}</span>
+          <span style={s.momentNote}>{m.note}</span>
         </div>
       ))}
     </div>
@@ -384,6 +438,13 @@ const s = {
   objectionNote: { color: 'var(--text-secondary)', fontSize: 12, marginTop: 3 },
   scoreGrid: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 },
   scoreCell: { background: 'var(--bg-sunken)', border: '1px solid var(--border-hairline)', borderRadius: 6, padding: 8, textAlign: 'center' },
+  scoreCellMuted: { opacity: 0.55 },
   scoreCellValue: { fontSize: 16, fontWeight: 700, color: 'var(--accent)' },
   scoreCellLabel: { fontSize: 9, color: 'var(--text-muted)', marginTop: 2 },
+  scoreCellApplicability: { fontSize: 8, color: 'var(--text-muted)', fontStyle: 'italic', marginTop: 2 },
+  momentsList: { display: 'flex', flexDirection: 'column', gap: 8 },
+  momentRow: { display: 'flex', alignItems: 'center', gap: 10, background: 'var(--bg-sunken)', border: '1px solid var(--border-hairline)', borderRadius: 6, padding: '8px 10px', flexWrap: 'wrap' },
+  momentTimestamp: { fontFamily: 'var(--font-display)', fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', minWidth: 36 },
+  momentDimension: { fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 },
+  momentNote: { fontSize: 12, color: 'var(--text-secondary)', flex: 1, minWidth: 160 },
 };

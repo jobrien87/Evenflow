@@ -170,6 +170,7 @@ router.get('/producer-profile/:userId', requireRole('AGENCY_MANAGER', 'AGENCY_OW
         id: c.id,
         filename: c.filename,
         status: c.status,
+        source: c.source,
         createdAt: c.createdAt,
         overallScore: c.analysis?.overallScore ?? null,
         drillScore: drill?.drillScore ?? null,

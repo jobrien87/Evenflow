@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/AuthContext';
 import { Card, Badge, Button, SectionHeader, StatTile, Sparkline, BarRow, DateRangeFilter, EmptyState } from '../ui';
 import { resolveDateRange } from '../lib/dateRange';
-import { STATUS_COLOR, Section, List, ObjectionsList, ScoreGrid, ManagerReviewForm, TranscriptEntry } from './CallsPanel';
+import { STATUS_COLOR, CALL_SOURCE_LABEL, Section, List, ObjectionsList, ScoreGrid, CoachingMomentsList, ManagerReviewForm, TranscriptEntry } from './CallsPanel';
 import FlowScoreSummaryCard from './FlowScoreSummaryCard';
 import CoachingHelperSection from './CoachingHelperSection';
 
@@ -196,6 +196,7 @@ export default function CallScoringProfilePage() {
           <Card style={s.tableCard}>
             <div style={s.tableHeaderRow}>
               <span style={s.colName}>FILENAME</span>
+              <span style={s.col}>SOURCE</span>
               <span style={s.col}>STATUS</span>
               <span style={s.col}>OVERALL</span>
               <span style={s.col}>DRILL SCORE</span>
@@ -210,6 +211,7 @@ export default function CallScoringProfilePage() {
                   {c.reviewRecommended && <Badge tone="danger" style={{ marginLeft: 6 }}>FLAGGED</Badge>}
                   {c.managerOverrideScore !== null && <Badge tone="warning" style={{ marginLeft: 6 }}>OVERRIDDEN</Badge>}
                 </span>
+                <span style={s.col}>{c.source === 'BROWSER_EXTENSION' ? <Badge tone="accent">EXTENSION</Badge> : <span style={s.colNote}>{CALL_SOURCE_LABEL[c.source] || c.source}</span>}</span>
                 <span style={s.col}><Badge tone={c.status === 'COMPLETE' ? 'accent' : c.status === 'FAILED' ? 'danger' : 'neutral'}>{c.status}</Badge></span>
                 <span style={s.col}>{c.overallScore !== null ? <Badge tone={scoreTone(c.overallScore)}>{c.overallScore}</Badge> : '—'}</span>
                 <span style={s.col}>{c.drillScore !== null ? <Badge tone={scoreTone(c.drillScore)}>{c.drillScore}</Badge> : '—'}</span>
@@ -290,6 +292,7 @@ export default function CallScoringProfilePage() {
 
             <div style={s.statusLine}>
               Status: <span style={{ color: STATUS_COLOR[selectedCall.status] }}>{selectedCall.status}</span>
+              {selectedCall.source && <Badge tone="neutral" style={{ marginLeft: 8 }}>{CALL_SOURCE_LABEL[selectedCall.source] || selectedCall.source}</Badge>}
             </div>
 
             {selectedCall.recordingAvailable ? (
@@ -341,7 +344,10 @@ export default function CallScoringProfilePage() {
                 )}
 
                 <Section title="Summary" content={<p style={s.text}>{selectedCall.analysis.summary}</p>} />
-                <Section title="Dimension Scores" content={<ScoreGrid scores={selectedCall.analysis.dimensionScores} />} />
+                <Section title="Dimension Scores" content={<ScoreGrid scores={selectedCall.analysis.dimensionScores} applicability={selectedCall.analysis.dimensionApplicability} />} />
+                {selectedCall.analysis.coachingMoments?.length > 0 && (
+                  <Section title="Coaching Moments" content={<CoachingMomentsList moments={selectedCall.analysis.coachingMoments} />} />
+                )}
                 <Section title="Strengths" content={<List items={selectedCall.analysis.strengths} />} />
                 <Section title="Coaching Opportunities" content={<List items={selectedCall.analysis.coachingOpportunities} />} />
 
@@ -376,8 +382,8 @@ const s = {
   opportunityTitle: { fontWeight: 600, fontSize: 13 },
   opportunitySub: { color: 'var(--text-muted)', fontSize: 11, marginTop: 2 },
   tableCard: { padding: 0, overflow: 'hidden' },
-  tableHeaderRow: { display: 'grid', gridTemplateColumns: '1.6fr 1fr 1fr 1fr 1.6fr 1.6fr 1fr', padding: '10px 16px', fontSize: 10, letterSpacing: 1, color: 'var(--text-muted)', fontWeight: 700, borderBottom: '1px solid var(--border-hairline)' },
-  tableRow: { display: 'grid', gridTemplateColumns: '1.6fr 1fr 1fr 1fr 1.6fr 1.6fr 1fr', padding: '12px 16px', fontSize: 12, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-hairline)', cursor: 'pointer', alignItems: 'center' },
+  tableHeaderRow: { display: 'grid', gridTemplateColumns: '1.6fr 1.2fr 1fr 1fr 1fr 1.6fr 1.6fr 1fr', padding: '10px 16px', fontSize: 10, letterSpacing: 1, color: 'var(--text-muted)', fontWeight: 700, borderBottom: '1px solid var(--border-hairline)' },
+  tableRow: { display: 'grid', gridTemplateColumns: '1.6fr 1.2fr 1fr 1fr 1fr 1.6fr 1.6fr 1fr', padding: '12px 16px', fontSize: 12, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-hairline)', cursor: 'pointer', alignItems: 'center' },
   tableHeaderRowKpi: { display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr', padding: '10px 16px', fontSize: 10, letterSpacing: 1, color: 'var(--text-muted)', fontWeight: 700, borderBottom: '1px solid var(--border-hairline)' },
   tableRowKpi: { display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr 1fr', padding: '10px 16px', fontSize: 12, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-hairline)' },
   colName: { fontWeight: 600 },

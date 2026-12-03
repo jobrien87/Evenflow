@@ -86,7 +86,8 @@ export default function CallScoringPanel() {
     const scored = theirCalls.filter((c) => typeof c.drillScore === 'number');
     const avgDrillScore = scored.length ? Math.round(scored.reduce((sum, c) => sum + c.drillScore, 0) / scored.length) : null;
     const lastCallAt = theirCalls.length ? theirCalls.reduce((latest, c) => (new Date(c.createdAt) > new Date(latest) ? c.createdAt : latest), theirCalls[0].createdAt) : null;
-    return { ...p, callCount: theirCalls.length, avgDrillScore, lastCallAt };
+    const extensionCallCount = theirCalls.filter((c) => c.source === 'BROWSER_EXTENSION').length;
+    return { ...p, callCount: theirCalls.length, avgDrillScore, lastCallAt, extensionCallCount };
   }).sort((a, b) => b.callCount - a.callCount);
 
   return (
@@ -131,6 +132,7 @@ export default function CallScoringPanel() {
             <div style={s.tableHeaderRow}>
               <span style={s.colName}>PRODUCER</span>
               <span style={s.col}>CALLS</span>
+              <span style={s.col}>VIA EXTENSION</span>
               <span style={s.col}>AVG DRILL SCORE</span>
               <span style={s.col}>LAST CALL</span>
             </div>
@@ -138,6 +140,7 @@ export default function CallScoringPanel() {
               <div key={p.id} style={s.tableRow} className="ui-row-stack" onClick={() => navigate(`${base}/sales-studio/call-scoring/${p.id}`)}>
                 <span style={s.colName}>{p.firstName} {p.lastName}</span>
                 <span style={s.col}>{p.callCount}</span>
+                <span style={s.col}>{p.callCount > 0 ? `${p.extensionCallCount}/${p.callCount}` : '—'}</span>
                 <span style={s.col}>{p.avgDrillScore !== null ? <Badge tone={scoreTone(p.avgDrillScore)}>{p.avgDrillScore}</Badge> : '—'}</span>
                 <span style={s.col}>{p.lastCallAt ? new Date(p.lastCallAt).toLocaleDateString() : 'never'}</span>
               </div>
@@ -161,8 +164,8 @@ const s = {
   error: { color: 'var(--danger)', fontSize: 12, marginTop: 8 },
   success: { color: 'var(--accent)', fontSize: 12, marginTop: 8 },
   tableCard: { padding: 0, overflow: 'hidden' },
-  tableHeaderRow: { display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', padding: '10px 16px', fontSize: 10, letterSpacing: 1, color: 'var(--text-muted)', fontWeight: 700, borderBottom: '1px solid var(--border-hairline)' },
-  tableRow: { display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', padding: '12px 16px', fontSize: 13, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-hairline)', cursor: 'pointer', alignItems: 'center' },
+  tableHeaderRow: { display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr', padding: '10px 16px', fontSize: 10, letterSpacing: 1, color: 'var(--text-muted)', fontWeight: 700, borderBottom: '1px solid var(--border-hairline)' },
+  tableRow: { display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr', padding: '12px 16px', fontSize: 13, color: 'var(--text-primary)', borderBottom: '1px solid var(--border-hairline)', cursor: 'pointer', alignItems: 'center' },
   colName: { fontWeight: 600 },
   col: { color: 'var(--text-secondary)' },
 };
