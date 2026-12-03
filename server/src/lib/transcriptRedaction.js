@@ -25,6 +25,82 @@ function redactCardNumbers(text) {
   });
 }
 
+// ---------------------------------------------------------------------
+// Phase 3 additions — deeper deterministic patterns (spec: "names,
+// addresses, DOB, policy numbers, medical info"). A full name and medical
+// info are both free text with no reliable structural signature a regex
+// can match without a high false-positive rate — a capitalized two-word
+// phrase could be a name or a product name; a sentence about a health
+// condition has no fixed shape at all — so those two stay the job of
+// lib/contextualRedaction.js's Claude-assisted pass. These three additions
+// stay in the same "very low false-positive risk" lane as the SSN/card/
+// phone/email patterns above: a recognizable structure (a street-suffix
+// address, a date immediately next to a birth-related word, an identifier
+// immediately next to a policy/account/member keyword), never a guess at
+// bare free text.
+
+const ADDRESS_RE = /\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s){1,4}(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Boulevard|Blvd|Court|Ct|Way|Circle|Cir|Place|Pl|Terrace|Ter|Parkway|Pkwy|Highway|Hwy)\.?\b/gi;
+
+function redactAddresses(text) {
+  return text.replace(ADDRESS_RE, '[REDACTED-ADDRESS]');
+}
+
+// A birth-related keyword with a date-shaped token somewhere within a
+// ~50-character window on either side — narrow enough that an unrelated
+// date (a policy effective date, a call timestamp read aloud elsewhere in
+// the transcript) stays untouched.
+const BIRTH_KEYWORD_RE = /\b(?:date of birth|birth ?date|d\.?o\.?b\.?|born on|born)\b/gi;
+const DATE_TOKEN_RE = /\b(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})\b/gi;
+const DOB_WINDOW_CHARS = 50;
+
+function mergeSpans(spans) {
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const span of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
+    else merged.push([...span]);
+  }
+  return merged;
+}
+
+function redactDatesOfBirth(text) {
+  const birthMatches = [...text.matchAll(BIRTH_KEYWORD_RE)];
+  if (birthMatches.length === 0) return text;
+
+  const spans = [];
+  for (const bm of birthMatches) {
+    const windowStart = Math.max(0, bm.index - DOB_WINDOW_CHARS);
+    const windowEnd = Math.min(text.length, bm.index + bm[0].length + DOB_WINDOW_CHARS);
+    const windowText = text.slice(windowStart, windowEnd);
+    for (const dm of windowText.matchAll(DATE_TOKEN_RE)) {
+      spans.push([windowStart + dm.index, windowStart + dm.index + dm[0].length]);
+    }
+  }
+  if (spans.length === 0) return text;
+
+  let out = text;
+  // Right-to-left so earlier offsets stay valid as later spans splice in.
+  for (const [start, end] of mergeSpans(spans).sort((a, b) => b[0] - a[0])) {
+    out = out.slice(0, start) + '[REDACTED-DOB]' + out.slice(end);
+  }
+  return out;
+}
+
+// An identifier right next to a policy/account/member keyword. Requires
+// the captured token to contain a digit — a real policy/account/member
+// identifier always has one; an ordinary following word ("is", "number",
+// "required") never does — so a sentence like "the policy number is
+// required" is left alone instead of eating "required".
+const POLICY_NUMBER_RE = /\b(policy|account|member)\s*(number|#|id|no\.?)\b([^.\n]{0,20}?)([A-Za-z0-9][A-Za-z0-9-]{3,20})\b/gi;
+
+function redactPolicyNumbers(text) {
+  return text.replace(POLICY_NUMBER_RE, (full, kind, label, filler, id) => {
+    if (!/\d/.test(id)) return full;
+    return `${kind} ${label}${filler}[REDACTED-POLICY-NUMBER]`;
+  });
+}
+
 function redactTranscript(transcript) {
   if (!transcript) return transcript;
   let out = transcript;
@@ -32,6 +108,9 @@ function redactTranscript(transcript) {
   out = redactCardNumbers(out);
   out = out.replace(PHONE_RE, '[REDACTED-PHONE]');
   out = out.replace(EMAIL_RE, '[REDACTED-EMAIL]');
+  out = redactDatesOfBirth(out);
+  out = redactPolicyNumbers(out);
+  out = redactAddresses(out);
   return out;
 }
 

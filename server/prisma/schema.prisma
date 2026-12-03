@@ -291,6 +291,15 @@ enum CallStatus {
   ANALYZING
   COMPLETE
   FAILED
+  // The independent second-pass privacy validator (lib/privacyValidation.js)
+  // found PII still present after both the deterministic and Claude-assisted
+  // redaction passes. This call is held — it must never reach coaching
+  // analysis in this state — pending either a manual re-process or the
+  // privacy cleanup job's hard destruction deadline (lib/privacyCleanupJob.js),
+  // whichever comes first. There is no admin override that skips straight
+  // to COMPLETE from here; the only ways out are a clean re-validation or
+  // destruction.
+  PRIVACY_HOLD
 }
 
 enum PlanInterval {
@@ -2066,9 +2075,25 @@ model Call {
   transcript            String?
   transcriptProvider    String?
   // Set together, once, the moment runAnalysis() successfully creates the
-  // CallAnalysis row for this call — never touched again after that.
+  // CallAnalysis row for this call — never touched again after that. Each
+  // is now driven by a tracked, verified DataDestructionAudit row (see
+  // below) rather than a best-effort inline delete-and-log; this field
+  // still records the user-facing "when," the audit row records the
+  // attempt/verification history behind it.
   recordingDeletedAt    DateTime?
   transcriptDiscardedAt DateTime?
+  // True once lib/contextualRedaction.js's Claude-assisted pass has run on
+  // this call's transcript (on top of the always-applied deterministic
+  // regex pass) — false when that pass was skipped because no AI provider
+  // was configured, which the privacy validator below also needs to know
+  // when it judges how much to trust a "clean" result.
+  contextualRedactionApplied Boolean   @default(false)
+  // Set once lib/privacyValidation.js's independent second-pass validator
+  // has run. A non-empty privacyValidationFindings means the validator
+  // found PII still present — status moves to PRIVACY_HOLD instead of
+  // proceeding to analysis (see jobs/callProcessing.js).
+  privacyValidatedAt         DateTime?
+  privacyValidationFindings  Json?
   // The Bunny Stream video GUID for this call's video recording, if the
   // uploader has one (uploaded directly in the Bunny.net dashboard — never
   // re-uploaded or re-hosted by this app). Played via Bunny's own iframe
@@ -2077,10 +2102,48 @@ model Call {
   createdAt             DateTime   @default(now())
   updatedAt             DateTime   @updatedAt
 
-  analysis CallAnalysis?
+  analysis           CallAnalysis?
+  destructionAudits  DataDestructionAudit[]
 
   @@index([agencyId])
   @@index([uploadedById])
+  @@index([status])
+}
+
+enum DataDestructionTargetType {
+  RECORDING
+  TRANSCRIPT
+}
+
+enum DataDestructionStatus {
+  PENDING
+  VERIFIED
+  FAILED
+}
+
+// One row per destruction target (the raw audio recording, the transcript
+// text) per call — created the moment that target is scheduled for
+// permanent deletion, and updated in place as attempts are made and
+// (crucially) verified. This replaces the old best-effort
+// delete-and-log-on-failure approach in jobs/callProcessing.js: a failed
+// or unverified attempt here stays PENDING/FAILED and is retried by
+// lib/privacyCleanupJob.js's periodic sweep rather than silently leaving a
+// stray file/transcript behind with only a console.error as a trace.
+model DataDestructionAudit {
+  id          String                     @id @default(uuid())
+  callId      String
+  call        Call                       @relation(fields: [callId], references: [id])
+  targetType  DataDestructionTargetType
+  status      DataDestructionStatus      @default(PENDING)
+  scheduledAt DateTime                   @default(now())
+  attemptedAt DateTime?
+  verifiedAt  DateTime?
+  attempts    Int                        @default(0)
+  lastError   String?
+  createdAt   DateTime                   @default(now())
+  updatedAt   DateTime                   @updatedAt
+
+  @@unique([callId, targetType])
   @@index([status])
 }
 

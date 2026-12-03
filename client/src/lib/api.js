@@ -351,6 +351,13 @@ export const api = {
   remindCallIntelligenceProducer: (userId) => request(`/call-intelligence/agency/producers/${userId}/remind`, { method: 'POST' }),
   revokeCallIntelligenceAgencyDevice: (deviceId) => request(`/call-intelligence/agency/devices/${deviceId}/revoke`, { method: 'POST' }),
 
+  // Call Intelligence — Platform Owner's Privacy & Destruction dashboard.
+  privacySummary: () => request('/privacy-admin/summary'),
+  privacyDestructionAudits: (params = '') => request(`/privacy-admin/destruction-audits${params}`),
+  privacyHolds: () => request('/privacy-admin/privacy-holds'),
+  forceDestroyCall: (callId) => request(`/privacy-admin/calls/${callId}/force-destroy`, { method: 'POST' }),
+  retryDestructionAudit: (auditId) => request(`/privacy-admin/destruction-audits/${auditId}/retry`, { method: 'POST' }),
+
   supportTickets: (params = '') => request(`/support${params}`),
   createSupportTicket: (payload) => request('/support', { method: 'POST', body: payload }),
   setSupportTicketStatus: (id, status) => request(`/support/${id}/status`, { method: 'PATCH', body: { status } }),

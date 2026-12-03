@@ -9,6 +9,7 @@ const { startHrLeaveAccrualJob } = require('./lib/hrLeaveAccrual');
 const { backfillMissingSales } = require('./lib/missingSaleBackfill');
 const { backfillSaleVendorFromLead } = require('./lib/saleVendorBackfill');
 const { runSourceOptimizationSweep } = require('./lib/recordStoreSourceOptimization');
+const { runPrivacyCleanupSweep } = require('./lib/privacyCleanupJob');
 
 const PORT = process.env.PORT || 4000;
 
@@ -84,3 +85,13 @@ backfillSaleVendorFromLead().catch((err) => console.error('[saleVendorBackfill] 
 setInterval(() => {
   runSourceOptimizationSweep().catch((err) => console.error('[recordStoreSourceOptimization] sweep failed', err.message));
 }, 6 * 60 * 60 * 1000);
+
+// Call Intelligence's hard, no-exception data-destruction guarantees —
+// retries any unverified destruction, force-destroys a PRIVACY_HOLD or
+// overdue-FAILED call past its deadline, and tracks any orphaned
+// recording/transcript it finds. A tighter interval than most of the jobs
+// above since this one enforces real compliance deadlines, not just
+// housekeeping. See lib/privacyCleanupJob.js.
+setInterval(() => {
+  runPrivacyCleanupSweep().catch((err) => console.error('[privacyCleanupJob] sweep failed', err.message));
+}, 15 * 60 * 1000);

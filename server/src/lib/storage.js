@@ -61,6 +61,19 @@ async function remove(storageKey) {
   }
 }
 
+// Confirms whether a stored file is still present — used by
+// jobs/callProcessing.js's destroyCallData() to VERIFY a deletion
+// actually happened (DataDestructionAudit.status only ever moves to
+// VERIFIED once this returns false) rather than just trusting that
+// remove() didn't throw.
+async function exists(storageKey) {
+  if (!storageKey) return false;
+  if (isObjectStorageConfigured()) {
+    throw new Error('Real object storage existence check not implemented, see save() for the same note.');
+  }
+  return fs.existsSync(path.join(UPLOAD_DIR, storageKey));
+}
+
 function storageHealth() {
   if (isObjectStorageConfigured()) {
     return { status: 'NOT_CONFIGURED', reason: 'Object storage env vars are set but no real adapter is implemented in this build.' };
@@ -68,4 +81,4 @@ function storageHealth() {
   return { status: 'LOCAL_DISK', reason: 'Using local disk storage, NOT durable on Render (ephemeral filesystem). Fine for development only.' };
 }
 
-module.exports = { save, read, remove, storageHealth, isObjectStorageConfigured };
+module.exports = { save, read, remove, exists, storageHealth, isObjectStorageConfigured };

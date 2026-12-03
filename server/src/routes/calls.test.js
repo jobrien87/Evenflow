@@ -41,10 +41,36 @@ const VALID_ANALYSIS = {
 // Only intercepts the outbound Anthropic call — everything else (our own
 // test driver's fetch() calls to the local test server) passes straight
 // through to the real fetch, since both share the same global.fetch.
+//
+// The privacy-hardened pipeline (jobs/callProcessing.js) now makes up to
+// THREE separate Claude calls per call — contextual redaction, the
+// independent privacy validator, and the real analysis — all through this
+// same endpoint, so the mock has to tell them apart by their distinct
+// system prompts rather than answering every call identically.
 function mockAnalysisFetchOnce(t) {
   const realFetch = global.fetch;
   t.mock.method(global, 'fetch', async (url, ...rest) => {
     if (typeof url === 'string' && url.startsWith('https://api.anthropic.com/')) {
+      const options = rest[0] || {};
+      const parsedBody = options.body ? JSON.parse(options.body) : {};
+      const system = parsedBody.system || '';
+      const userMessage = parsedBody.messages?.[0]?.content || '';
+
+      if (system.includes('privacy compliance auditor')) {
+        return {
+          ok: true,
+          json: async () => ({ content: [{ type: 'text', text: JSON.stringify({ clean: true, findings: [] }) }], usage: { input_tokens: 200, output_tokens: 50 } }),
+        };
+      }
+      if (system.includes('privacy redaction tool')) {
+        // Echo the transcript back unchanged — simulates "nothing further
+        // to redact" so these tests' own PII assertions (on the
+        // deterministic layer) stay meaningful.
+        return {
+          ok: true,
+          json: async () => ({ content: [{ type: 'text', text: userMessage }], usage: { input_tokens: 200, output_tokens: 100 } }),
+        };
+      }
       return {
         ok: true,
         json: async () => ({ content: [{ type: 'text', text: JSON.stringify(VALID_ANALYSIS) }], usage: { input_tokens: 500, output_tokens: 300 } }),
@@ -112,6 +138,7 @@ after(async () => {
   await Promise.all(remaining.map((c) => c.storageKey && remove(c.storageKey).catch(() => {})));
 
   await prisma.callAnalysis.deleteMany({ where: { callId: { in: callIds } } });
+  await prisma.dataDestructionAudit.deleteMany({ where: { callId: { in: callIds } } });
   await prisma.call.deleteMany({ where: { id: { in: callIds } } });
   await prisma.aiUsageLog.deleteMany({ where: { agencyId } });
   await prisma.session.deleteMany({ where: { userId: { in: [ownerId, producerId] } } });
@@ -243,10 +270,15 @@ test('a call that fails before a transcript exists keeps its recording intact fo
   assert.ok(bytes.length > 0);
 });
 
-test('a call that fails at the analysis stage keeps both its transcript and recording for retry', async () => {
+test('a call that fails because no AI provider is configured keeps both its transcript and recording for retry', async () => {
+  // With no ANTHROPIC_API_KEY, runAnalysis's independent privacy
+  // validator can't run either — it fails CLOSED (see
+  // jobs/callProcessing.js), so this now fails at the validation gate
+  // rather than reaching analyzeTranscript at all. Either way the
+  // failureReason honestly says "not configured" and nothing is lost.
   const call = await uploadCall();
   const original = process.env.ANTHROPIC_API_KEY;
-  delete process.env.ANTHROPIC_API_KEY; // forces analyzeTranscript's honest available:false path
+  delete process.env.ANTHROPIC_API_KEY; // forces the honest available:false path, now hit by privacy validation first
   try {
     const patchRes = await fetch(`${baseUrl}/api/calls/${call.id}/transcript`, {
       method: 'PATCH',

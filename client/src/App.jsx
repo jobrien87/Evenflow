@@ -53,6 +53,7 @@ import BreakRoomPlayPage from './pages/BreakRoomPlayPage';
 import BreakRoomAdminPanel from './pages/BreakRoomAdminPanel';
 import ProductUpdatesAdminPanel from './pages/ProductUpdatesAdminPanel';
 import CallIntelligenceAdminPanel from './pages/CallIntelligenceAdminPanel';
+import PrivacyDestructionDashboardPanel from './pages/PrivacyDestructionDashboardPanel';
 import SaleItemsReviewPanel from './pages/SaleItemsReviewPanel';
 import EvenFlow101Panel from './pages/EvenFlow101Panel';
 import ExtensionManagementCenterPanel from './pages/ExtensionManagementCenterPanel';
@@ -199,6 +200,7 @@ export default function App() {
           <Route path="platform/product-updates" element={<ProductUpdatesAdminPanel />} />
           <Route path="platform/sale-items-review" element={<SaleItemsReviewPanel />} />
           <Route path="platform/call-intelligence" element={<CallIntelligenceAdminPanel />} />
+          <Route path="platform/privacy-destruction" element={<PrivacyDestructionDashboardPanel />} />
         </Route>
 
         <Route element={<RoleGate allow={['TELEMARKETER']} />}>

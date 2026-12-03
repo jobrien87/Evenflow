@@ -73,6 +73,7 @@ export const NAV_BY_ROLE = {
     { label: "ED's What's New", to: '/platform/product-updates', icon: 'megaphone', secondary: true, dataTour: 'nav-product-updates' },
     { label: 'Sale Items Review', to: '/platform/sale-items-review', icon: 'checklist', secondary: true, dataTour: 'nav-sale-items-review' },
     { label: 'Call Intelligence', to: '/platform/call-intelligence', icon: 'mic', secondary: true, dataTour: 'nav-call-intelligence' },
+    { label: 'Privacy & Destruction', to: '/platform/privacy-destruction', icon: 'lock', secondary: true, dataTour: 'nav-privacy-destruction' },
   ],
 };
 

@@ -8,6 +8,7 @@ const { save, read, storageHealth } = require('../lib/storage');
 const { validateAudioUpload } = require('../lib/fileValidation');
 const { enqueueCallProcessing, enqueueAnalysis } = require('../jobs/callProcessing');
 const { redactTranscript } = require('../lib/transcriptRedaction');
+const { redactTranscriptContextual } = require('../lib/contextualRedaction');
 const { requireSalesStudioAccess } = require('../lib/entitlements');
 const { computeDrillScore, computeCoachingBreakdown } = require('../lib/callScoring');
 const bunnyStream = require('../lib/bunnyStream');
@@ -284,11 +285,24 @@ router.patch('/:id/transcript', requireRole('PRODUCER', 'AGENCY_MANAGER', 'AGENC
       return res.status(409).json({ success: false, error: 'TRANSCRIPT_EXISTS', message: 'This call already has a transcript.' });
     }
 
-    // Redact before this ever touches the database — same rule as the
-    // automatic transcription path (see jobs/callProcessing.js).
+    // Redact before this ever touches the database — same two-layer rule
+    // as the automatic transcription path (see jobs/callProcessing.js):
+    // deterministic regex always, then the Claude-assisted contextual
+    // pass on top when configured. Either way, runAnalysis() still runs
+    // its own independent privacy validation before this can ever reach
+    // coaching analysis — this isn't the only gate, just the same first
+    // layer the automatic pipeline gets.
+    const deterministicallyRedacted = redactTranscript(parsed.data.transcript);
+    const contextual = await redactTranscriptContextual(deterministicallyRedacted);
     const updated = await prisma.call.update({
       where: { id: call.id },
-      data: { transcript: redactTranscript(parsed.data.transcript), transcriptProvider: 'manual', status: 'TRANSCRIBED', failureReason: null },
+      data: {
+        transcript: contextual.transcript,
+        transcriptProvider: 'manual',
+        status: 'TRANSCRIBED',
+        failureReason: null,
+        contextualRedactionApplied: contextual.available,
+      },
     });
 
     await recordAudit({

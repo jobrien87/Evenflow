@@ -26,10 +26,33 @@ test('redacts a 16-digit card number whether grouped or bare', () => {
   assert.equal(redactTranscript('Card: 4111111111111111').includes('[REDACTED-CARD]'), true);
 });
 
-test('does not redact a short policy-number-like sequence (under 13 digits)', () => {
+test('a short policy-number-like sequence (under 13 digits) is never mistaken for a card, but is redacted as a policy number', () => {
   const out = redactTranscript('Policy number is POL-2024-00193847.');
   assert.ok(!out.includes('[REDACTED-CARD]'));
-  assert.ok(out.includes('00193847'));
+  assert.ok(out.includes('[REDACTED-POLICY-NUMBER]'));
+  assert.ok(!out.includes('00193847'));
+});
+
+test('redacts a policy/account/member number next to its keyword, but leaves the keyword itself and surrounding text intact', () => {
+  assert.equal(redactTranscript('Your account number is AC998877 on file.'), 'Your account number is [REDACTED-POLICY-NUMBER] on file.');
+  assert.equal(redactTranscript('The policy number is required before I can proceed.'), 'The policy number is required before I can proceed.');
+});
+
+test('redacts a date of birth near a birth-related keyword, in numeric or written-month form, without disturbing nearby text', () => {
+  assert.equal(redactTranscript('My date of birth is 04/12/1985, for the record.'), 'My date of birth is [REDACTED-DOB], for the record.');
+  assert.equal(redactTranscript('I was born on March 3rd, 1990 in Ohio.'), 'I was born on [REDACTED-DOB] in Ohio.');
+});
+
+test('does not redact an ordinary date with no birth-related keyword nearby', () => {
+  const out = redactTranscript('The policy is effective 04/12/2025 and renews every year.');
+  assert.ok(!out.includes('[REDACTED-DOB]'));
+  assert.ok(out.includes('04/12/2025'));
+});
+
+test('redacts a street address but leaves a bare apartment/unit number untouched', () => {
+  const out = redactTranscript('I live at 123 Maple Street, apartment 4B.');
+  assert.ok(out.includes('[REDACTED-ADDRESS]'));
+  assert.ok(out.includes('apartment 4B'));
 });
 
 test('does not redact ordinary dollar amounts or short numbers', () => {
