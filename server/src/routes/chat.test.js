@@ -380,3 +380,41 @@ test('"@teammate" and "@teams" are never mistaken for "@team" — no mass notifi
   const found = messages.find((m) => m.id === message.id);
   assert.equal(found.mentions.length, 0, 'neither "@teammate" nor "@teams" is a real "@team" mention');
 });
+
+// Regression test for a real production bug: GET .../messages ordered
+// ascending with take: 200 returns the OLDEST 200 messages, not the most
+// recent — so once a long-running room (the one persistent agency team
+// chat room, in particular) ever crosses 200 total messages, every new
+// message sent after that point would never appear to anyone, ever
+// (reported as "it sends, nobody can see it, and it disappears right
+// away" — the sender's own next poll re-fetches this same stale, capped
+// window and silently wipes out their own optimistic local echo).
+test('a conversation with more than 200 messages still surfaces a brand-new one — the 200 cap must keep the newest messages, never the oldest', async () => {
+  const entityRes = await fetch(`${baseUrl}/api/chat/conversations/entity/AGENCY/${agencyId}`, { headers: { Cookie: ownerCookie } });
+  const { conversation } = await entityRes.json();
+
+  const base = new Date('2026-01-01T00:00:00Z').getTime();
+  await prisma.message.createMany({
+    data: Array.from({ length: 205 }, (_, i) => ({
+      conversationId: conversation.id,
+      authorId: ownerId,
+      content: `backfilled message ${i}`,
+      createdAt: new Date(base + i * 1000),
+    })),
+  });
+
+  const postRes = await fetch(`${baseUrl}/api/chat/conversations/${conversation.id}/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    body: JSON.stringify({ content: 'This is the real new message — it must still show up.' }),
+  });
+  assert.equal(postRes.status, 201);
+  const { message: newMessage } = await postRes.json();
+
+  const getRes = await fetch(`${baseUrl}/api/chat/conversations/${conversation.id}/messages`, { headers: { Cookie: ownerCookie } });
+  assert.equal(getRes.status, 200);
+  const { messages } = await getRes.json();
+  assert.equal(messages.length, 200, 'the cap itself is still exactly 200');
+  assert.ok(messages.some((m) => m.id === newMessage.id), 'the brand-new message must be present — it must never be silently excluded by the 200 cap');
+  assert.equal(messages[messages.length - 1].id, newMessage.id, 'the newest message must be last, preserving chronological (oldest-first) order for the client');
+  assert.ok(!messages.some((m) => m.content === 'backfilled message 0'), 'the very oldest backfilled messages are the ones correctly trimmed, not the newest');
+});

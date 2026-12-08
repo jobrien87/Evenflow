@@ -164,6 +164,14 @@ router.get('/conversations/:id/messages', async (req, res, next) => {
     if (!(await platformOwnerAgencyBypass(req, req.params.id)) && !(await isParticipant(req.params.id, req.user.id))) {
       return res.status(403).json({ success: false, error: 'FORBIDDEN' });
     }
+    // The most recent 200 messages, not the first 200 ever sent — fetch
+    // newest-first (so `take` actually caps by recency) then reverse back
+    // to the chronological order the client renders in. Ordering 'asc'
+    // with this same `take` would instead permanently wall off every
+    // message after a conversation's 200th: once a long-running room (the
+    // one persistent agency-wide team chat, in particular) ever crosses
+    // that count, no new message would ever appear to anyone again — the
+    // real bug this replaced.
     const messages = await prisma.message.findMany({
       where: { conversationId: req.params.id },
       include: {
@@ -172,9 +180,10 @@ router.get('/conversations/:id/messages', async (req, res, next) => {
         replyTo: { select: { id: true, content: true, authorId: true, author: { select: { firstName: true, lastName: true } } } },
         mentions: { select: { userId: true, user: { select: { firstName: true, lastName: true } } } },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { createdAt: 'desc' },
       take: 200,
     });
+    messages.reverse();
     await markRead(req.params.id, req.user.id).catch(() => {});
     return res.json({ success: true, messages });
   } catch (err) {
