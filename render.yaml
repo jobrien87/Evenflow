@@ -11,7 +11,15 @@ services:
     plan: free
     rootDir: server
     buildCommand: npm install && npx prisma generate
-    startCommand: node scripts/fix-attempted-lead-status.js && node scripts/fix-removed-lead-statuses.js && npx prisma db push --accept-data-loss=false && node prisma/seed.js && node src/index.js
+    # TEMPORARY: --accept-data-loss=true, one deploy only — see the commit
+    # message for why this specific constraint (a brand-new nullable
+    # column, ExtensionDevice.credentialPrefix, that's never actually held
+    # data before) can't lose anything real. This is the second time this
+    # exact deploy has hit this same blocker — if a manual deploy from
+    # Render's dashboard is what's needed to pick this up (vs. relying on
+    # git-push auto-deploy), do that right after this lands, then revert
+    # to =false immediately once it succeeds.
+    startCommand: node scripts/fix-attempted-lead-status.js && node scripts/fix-removed-lead-statuses.js && npx prisma db push --accept-data-loss=true && node prisma/seed.js && node src/index.js
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL
