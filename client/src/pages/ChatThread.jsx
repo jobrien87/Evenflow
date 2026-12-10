@@ -107,15 +107,26 @@ export default function ChatThread({ entityType, entityId, title, onClose, varia
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
   const mountedRef = useRef(true);
+  // Bumped on every event that changes (or is about to change) `messages` —
+  // a poll dispatch, or a send's optimistic append. A poll's GET can be
+  // in flight when the user sends a message: the GET was issued before the
+  // POST, so its response reflects pre-send server state and doesn't
+  // contain the new message. Without this guard, that stale response lands
+  // after the optimistic append and blindly overwrites it via `setMessages`,
+  // making the just-sent message flash and disappear. Capturing the version
+  // at dispatch time and only applying a response when nothing newer has
+  // happened since makes any stale/out-of-order response a no-op instead.
+  const versionRef = useRef(0);
 
   useEffect(() => () => { mountedRef.current = false; }, []);
 
   async function refreshMessages(id) {
+    const myVersion = ++versionRef.current;
     try {
       const res = await api.chatMessages(id);
-      if (mountedRef.current) setMessages(res.messages);
+      if (mountedRef.current && versionRef.current === myVersion) setMessages(res.messages);
     } catch (err) {
-      if (mountedRef.current) setError(err.data?.message || 'Could not load messages.');
+      if (mountedRef.current && versionRef.current === myVersion) setError(err.data?.message || 'Could not load messages.');
     }
   }
 
@@ -167,6 +178,7 @@ export default function ChatThread({ entityType, entityId, title, onClose, varia
         ...(replyingTo ? { replyTo: { id: replyingTo.id, content: replyingTo.content, authorId: replyingTo.authorId, author: replyingTo.author } } : {}),
         mentions: sentMentions.map((p) => ({ userId: p.id, user: { firstName: p.firstName, lastName: p.lastName } })),
       };
+      versionRef.current += 1;
       setMessages((prev) => [...(prev || []), message]);
       setDraft('');
       setReplyingTo(null);
