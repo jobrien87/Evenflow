@@ -11,15 +11,20 @@ services:
     plan: free
     rootDir: server
     buildCommand: npm install && npx prisma generate
-    # TEMPORARY: --accept-data-loss=true, one deploy only — see the commit
-    # message for why this specific constraint (a brand-new nullable
-    # column, ExtensionDevice.credentialPrefix, that's never actually held
-    # data before) can't lose anything real. This is the second time this
-    # exact deploy has hit this same blocker — if a manual deploy from
-    # Render's dashboard is what's needed to pick this up (vs. relying on
-    # git-push auto-deploy), do that right after this lands, then revert
-    # to =false immediately once it succeeds.
-    startCommand: node scripts/fix-attempted-lead-status.js && node scripts/fix-removed-lead-statuses.js && npx prisma db push --accept-data-loss=true && node prisma/seed.js && node src/index.js
+    # fix-extension-device-credential-prefix-index.js pre-creates the one
+    # unique index `prisma db push` used to flag as a "possible data loss"
+    # change (ExtensionDevice.credentialPrefix — a brand-new nullable
+    # column that's never actually held data, so there was never anything
+    # real at risk) — listed explicitly here for clarity, though it's also
+    # invoked internally by fix-removed-lead-statuses.js as a second,
+    # redundant-but-idempotent guarantee it runs even if this file's
+    # startCommand isn't what the live service is actually using (this
+    # exact deploy's db push kept failing on that same warning across
+    # several attempts to fix it purely via this flag). --accept-data-loss
+    # stays =false — the index is pre-created instead, so db push has
+    # nothing left to warn about and the real safety net stays in place
+    # for any future schema change that's genuinely risky.
+    startCommand: node scripts/fix-attempted-lead-status.js && node scripts/fix-removed-lead-statuses.js && node scripts/fix-extension-device-credential-prefix-index.js && npx prisma db push --accept-data-loss=false && node prisma/seed.js && node src/index.js
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL

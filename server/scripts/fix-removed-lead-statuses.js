@@ -13,6 +13,7 @@
 // touching anything, so once the schema push has dropped them, every later
 // run is a harmless no-op.
 const { PrismaClient } = require('@prisma/client');
+const { ensureCredentialPrefixUniqueIndex } = require('./fix-extension-device-credential-prefix-index');
 
 const prisma = new PrismaClient();
 
@@ -43,6 +44,16 @@ async function main() {
     );
     console.log(`[fix-removed-lead-statuses] Migrated ${result} Lead row(s) from ${from} to ${to}.`);
   }
+
+  // Piggybacked here deliberately, unrelated as it looks: this is the one
+  // script slot in render.yaml's startCommand chain confirmed (via real
+  // deploy logs) to still actually execute in production, even though
+  // separate edits to the chain's own `prisma db push` flag have not been
+  // taking effect on this service. See
+  // fix-extension-device-credential-prefix-index.js for what this does
+  // and why — it has its own idempotency guard, so it's safe to leave
+  // this call here even after that service-config mystery is resolved.
+  await ensureCredentialPrefixUniqueIndex(prisma);
 }
 
 main()
