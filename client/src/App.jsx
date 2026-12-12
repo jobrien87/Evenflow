@@ -56,8 +56,6 @@ import CallIntelligenceAdminPanel from './pages/CallIntelligenceAdminPanel';
 import PrivacyDestructionDashboardPanel from './pages/PrivacyDestructionDashboardPanel';
 import SaleItemsReviewPanel from './pages/SaleItemsReviewPanel';
 import EvenFlow101Panel from './pages/EvenFlow101Panel';
-import ExtensionManagementCenterPanel from './pages/ExtensionManagementCenterPanel';
-import PairExtensionDevicePanel from './pages/PairExtensionDevicePanel';
 import EvenFlow101DetailPage from './pages/EvenFlow101DetailPage';
 import SalesScriptsDetailPage from './pages/SalesScriptsDetailPage';
 
@@ -143,7 +141,8 @@ export default function App() {
           <Route path="producer/my-hr" element={<HrMyProfilePage />} />
           <Route path="producer/break-room" element={<BreakRoomPanel />} />
           <Route path="producer/break-room/play/:gameType" element={<BreakRoomPlayPage />} />
-          <Route path="producer/call-intelligence" element={<PairExtensionDevicePanel />} />
+          {/* Call Intelligence (extension pairing) is Platform-Owner-only now — redirect a stale bookmark/link home instead of a dead/blank route. */}
+          <Route path="producer/call-intelligence" element={<Navigate to="/producer" replace />} />
         </Route>
 
         <Route element={<RoleGate allow={['AGENCY_OWNER', 'AGENCY_MANAGER']} />}>
@@ -161,7 +160,8 @@ export default function App() {
           <Route path="agency/support" element={<SupportPanel />} />
           <Route path="agency/evenflow-101" element={<EvenFlow101Panel />} />
           <Route path="agency/evenflow-101/:topicId" element={<EvenFlow101DetailPage />} />
-          <Route path="agency/call-intelligence" element={<ExtensionManagementCenterPanel />} />
+          {/* Call Intelligence (Extension Management Center) is Platform-Owner-only now — redirect a stale bookmark/link home instead of a dead/blank route. */}
+          <Route path="agency/call-intelligence" element={<Navigate to="/agency" replace />} />
           <Route path="agency/coaching" element={<RedirectToSalesStudio tab="diagnostics" />} />
           <Route path="agency/roster-settings" element={<RosterSettingsPanel />} />
           <Route path="agency/billing" element={<AgencyBillingPanel />} />

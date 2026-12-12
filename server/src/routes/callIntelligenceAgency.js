@@ -16,7 +16,10 @@ const { notifyUser } = require('../lib/notifications');
 
 const router = express.Router();
 router.use(requireAuth);
-router.use(requireRole('AGENCY_OWNER', 'AGENCY_MANAGER'));
+// Call Intelligence is Platform-Owner-only now — the Extension Management
+// Center page that called this router is hidden from agency owners/managers
+// entirely, so this router no longer needs to serve them either.
+router.use(requireRole('PLATFORM_OWNER'));
 
 // A producer eligibility status a Platform Owner (or a company/carrier
 // policy violation) already set — an agency owner can never move a

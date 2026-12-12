@@ -22,7 +22,10 @@ const { generatePairingCode, hashPairingCode, generateDeviceCredential } = requi
 const router = express.Router();
 const PAIRING_CODE_TTL_MINUTES = 10;
 
-router.post('/pairing-code', requireAuth, requireRole('PRODUCER'), async (req, res, next) => {
+// Call Intelligence is Platform-Owner-only now — the producer-facing
+// pairing page that called this route is hidden entirely, so producers can
+// no longer generate a pairing code for a new device through it either.
+router.post('/pairing-code', requireAuth, requireRole('PLATFORM_OWNER'), async (req, res, next) => {
   try {
     if (!req.user.agencyId) return res.status(400).json({ success: false, error: 'AGENCY_REQUIRED' });
 

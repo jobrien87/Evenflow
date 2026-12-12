@@ -13,7 +13,7 @@ const { createSession } = require('../lib/auth');
 const app = require('../app');
 
 const suffix = Date.now();
-let ownerId, ownerCookie, producerId, producerCookie, agencyId, server, baseUrl;
+let ownerId, ownerCookie, producerId, producerCookie, platformOwnerId, platformOwnerCookie, agencyId, server, baseUrl;
 let originalGlobalSettings;
 
 before(async () => {
@@ -40,6 +40,20 @@ before(async () => {
   producerId = producer.id;
   producerCookie = `evenflow_session=${(await createSession(producerId)).rawToken}`;
 
+  // Call Intelligence's agency-owner-facing router is Platform-Owner-only
+  // now (the Extension Management Center page that called it is hidden
+  // from agency owners/managers entirely) — this user stands in for the
+  // one role that can still pass the router's requireRole check. Real
+  // Platform Owners aren't normally agency-scoped, but nothing in the
+  // schema forbids it, and giving this one its agencyId lets the rest of
+  // the router's real business logic (still agency-scoped via
+  // req.user.agencyId) keep being exercised exactly as before.
+  const platformOwner = await prisma.user.create({
+    data: { email: `ci-agency-platform-owner-${suffix}@test.local`, passwordHash: hash, firstName: 'CI', lastName: 'Platform', role: 'PLATFORM_OWNER', agencyId, status: 'ACTIVE' },
+  });
+  platformOwnerId = platformOwner.id;
+  platformOwnerCookie = `evenflow_session=${(await createSession(platformOwnerId)).rawToken}`;
+
   await new Promise((resolve) => { server = http.createServer(app).listen(0, '127.0.0.1', resolve); });
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
@@ -50,9 +64,9 @@ after(async () => {
   await prisma.agencyAccessRequest.deleteMany({ where: { authorization: { agencyId } } });
   await prisma.agencyAuthorizationHistory.deleteMany({ where: { authorization: { agencyId } } });
   await prisma.agencyCallIntelligenceAuthorization.deleteMany({ where: { agencyId } });
-  await prisma.notification.deleteMany({ where: { userId: { in: [ownerId, producerId] } } });
-  await prisma.session.deleteMany({ where: { userId: { in: [ownerId, producerId] } } });
-  await prisma.user.deleteMany({ where: { id: { in: [ownerId, producerId] } } });
+  await prisma.notification.deleteMany({ where: { userId: { in: [ownerId, producerId, platformOwnerId] } } });
+  await prisma.session.deleteMany({ where: { userId: { in: [ownerId, producerId, platformOwnerId] } } });
+  await prisma.user.deleteMany({ where: { id: { in: [ownerId, producerId, platformOwnerId] } } });
   await prisma.agency.delete({ where: { id: agencyId } }).catch(() => {});
   await new Promise((resolve) => server.close(resolve));
 
@@ -64,13 +78,15 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-test('every agency route is owner/manager-only — a producer is forbidden', async () => {
-  const res = await fetch(`${baseUrl}/api/call-intelligence/agency/status`, { headers: { Cookie: producerCookie } });
-  assert.equal(res.status, 403);
+test('every agency route is Platform-Owner-only now — a producer and the agency owner are both forbidden', async () => {
+  const producerRes = await fetch(`${baseUrl}/api/call-intelligence/agency/status`, { headers: { Cookie: producerCookie } });
+  assert.equal(producerRes.status, 403);
+  const ownerRes = await fetch(`${baseUrl}/api/call-intelligence/agency/status`, { headers: { Cookie: ownerCookie } });
+  assert.equal(ownerRes.status, 403);
 });
 
 test('GET /status returns a lazily-created DISABLED authorization and the producer roster', async () => {
-  const res = await fetch(`${baseUrl}/api/call-intelligence/agency/status`, { headers: { Cookie: ownerCookie } });
+  const res = await fetch(`${baseUrl}/api/call-intelligence/agency/status`, { headers: { Cookie: platformOwnerCookie } });
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.authorization.status, 'DISABLED');
@@ -80,7 +96,7 @@ test('GET /status returns a lazily-created DISABLED authorization and the produc
 
 test('submitting an access request requires policiesReviewed', async () => {
   const res = await fetch(`${baseUrl}/api/call-intelligence/agency/access-requests`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: platformOwnerCookie },
     body: JSON.stringify({ reason: 'We want to pilot this', policiesReviewed: false }),
   });
   assert.equal(res.status, 400);
@@ -90,7 +106,7 @@ test('access requests are refused while the platform has them closed', async () 
   await prisma.platformCallIntelligenceSettings.update({ where: { id: 'singleton' }, data: { accessRequestsOpen: false } });
   try {
     const res = await fetch(`${baseUrl}/api/call-intelligence/agency/access-requests`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: platformOwnerCookie },
       body: JSON.stringify({ reason: 'We want to pilot this', policiesReviewed: true }),
     });
     assert.equal(res.status, 403);
@@ -103,7 +119,7 @@ test('access requests are refused while the platform has them closed', async () 
 
 test('submitting an access request succeeds once, and a second pending one is rejected', async () => {
   const res = await fetch(`${baseUrl}/api/call-intelligence/agency/access-requests`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: platformOwnerCookie },
     body: JSON.stringify({ reason: 'We want to pilot this', policiesReviewed: true }),
   });
   assert.equal(res.status, 201);
@@ -111,24 +127,24 @@ test('submitting an access request succeeds once, and a second pending one is re
   assert.equal(created.request.status, 'PENDING');
 
   const dupe = await fetch(`${baseUrl}/api/call-intelligence/agency/access-requests`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: platformOwnerCookie },
     body: JSON.stringify({ reason: 'Again', policiesReviewed: true }),
   });
   assert.equal(dupe.status, 409);
 
-  const list = await (await fetch(`${baseUrl}/api/call-intelligence/agency/access-requests`, { headers: { Cookie: ownerCookie } })).json();
+  const list = await (await fetch(`${baseUrl}/api/call-intelligence/agency/access-requests`, { headers: { Cookie: platformOwnerCookie } })).json();
   assert.equal(list.requests.length, 1);
 });
 
 test('the agency owner can set producer eligibility within what the platform allows', async () => {
   const res = await fetch(`${baseUrl}/api/call-intelligence/agency/producers/${producerId}`, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: platformOwnerCookie },
     body: JSON.stringify({ status: 'ELIGIBLE' }),
   });
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.eligibility.status, 'ELIGIBLE');
-  assert.equal(body.eligibility.setByRole, 'AGENCY_OWNER');
+  assert.equal(body.eligibility.setByRole, 'PLATFORM_OWNER');
 });
 
 test('a platform-locked producer status cannot be overridden by the agency owner', async () => {
@@ -136,7 +152,7 @@ test('a platform-locked producer status cannot be overridden by the agency owner
   await prisma.producerRecordingEligibility.update({ where: { userId: producerId }, data: { status: 'SUSPENDED' } });
   try {
     const res = await fetch(`${baseUrl}/api/call-intelligence/agency/producers/${producerId}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: platformOwnerCookie },
       body: JSON.stringify({ status: 'ELIGIBLE' }),
     });
     assert.equal(res.status, 403);
@@ -150,7 +166,7 @@ test('a platform-locked producer status cannot be overridden by the agency owner
 
 test('a reminder creates a real in-app Notification for the producer', async () => {
   const res = await fetch(`${baseUrl}/api/call-intelligence/agency/producers/${producerId}/remind`, {
-    method: 'POST', headers: { Cookie: ownerCookie },
+    method: 'POST', headers: { Cookie: platformOwnerCookie },
   });
   assert.equal(res.status, 200);
   const notification = await prisma.notification.findFirst({ where: { userId: producerId, type: 'call_intelligence.pairing_reminder' } });
@@ -173,10 +189,10 @@ test('the agency owner can revoke a device belonging to their own agency, but no
   });
 
   try {
-    const crossAgencyRes = await fetch(`${baseUrl}/api/call-intelligence/agency/devices/${otherDevice.id}/revoke`, { method: 'POST', headers: { Cookie: ownerCookie } });
+    const crossAgencyRes = await fetch(`${baseUrl}/api/call-intelligence/agency/devices/${otherDevice.id}/revoke`, { method: 'POST', headers: { Cookie: platformOwnerCookie } });
     assert.equal(crossAgencyRes.status, 404);
 
-    const res = await fetch(`${baseUrl}/api/call-intelligence/agency/devices/${device.id}/revoke`, { method: 'POST', headers: { Cookie: ownerCookie } });
+    const res = await fetch(`${baseUrl}/api/call-intelligence/agency/devices/${device.id}/revoke`, { method: 'POST', headers: { Cookie: platformOwnerCookie } });
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.device.status, 'REVOKED');

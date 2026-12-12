@@ -22,7 +22,6 @@ export const NAV_BY_ROLE = {
     { label: 'Goals', to: '/producer/goals', icon: 'flag', dataTour: 'nav-goals' },
     { label: 'My HR', to: '/producer/my-hr', icon: 'briefcase', dataTour: 'nav-my-hr' },
     { label: 'Break Room', to: '/producer/break-room', icon: 'gamepad', dataTour: 'nav-break-room' },
-    { label: 'Call Intelligence', to: '/producer/call-intelligence', icon: 'mic', secondary: true, dataTour: 'nav-call-intelligence' },
   ],
   TELEMARKETER: [
     { label: 'Home', to: '/telemarketer', icon: 'home', primary: true, dataTour: 'nav-home' },
@@ -57,7 +56,6 @@ export const NAV_BY_ROLE = {
     { label: 'Billing', to: '/agency/billing', icon: 'card', secondary: true, dataTour: 'nav-billing' },
     { label: 'Support', to: '/agency/support', icon: 'support', secondary: true, dataTour: 'nav-support' },
     { label: 'EvenFlow 101', to: '/agency/evenflow-101', icon: 'book', secondary: true, dataTour: 'nav-evenflow-101' },
-    { label: 'Call Intelligence', to: '/agency/call-intelligence', icon: 'mic', secondary: true, dataTour: 'nav-call-intelligence' },
   ],
   PLATFORM_OWNER: [
     { label: 'Agencies', to: '/platform', icon: 'agencies', primary: true, dataTour: 'nav-home' },

@@ -1,6 +1,11 @@
 // Real-DB, real-HTTP tests for Call Intelligence's device pairing flow:
-// a producer generates a code (session-authenticated), the extension
-// redeems it (no session — a bearer credential is issued instead).
+// a code is generated (session-authenticated), the extension redeems it
+// (no session — a bearer credential is issued instead). POST /pairing-code
+// is Platform-Owner-only now (the producer-facing pairing page that called
+// it is hidden entirely) — the generating user below has role
+// PLATFORM_OWNER so the rest of this flow (devicePairingEnabled,
+// per-producer eligibility, single-use codes) keeps being exercised
+// exactly as before; a separate test confirms a real PRODUCER is forbidden.
 process.env.NODE_ENV = 'development';
 
 const { test, before, after } = require('node:test');
@@ -12,7 +17,7 @@ const { createSession } = require('../lib/auth');
 const app = require('../app');
 
 const suffix = Date.now();
-let agencyId, producerId, producerCookie, server, baseUrl;
+let agencyId, producerId, producerCookie, realProducerId, realProducerCookie, server, baseUrl;
 let originalGlobalSettings;
 
 before(async () => {
@@ -26,10 +31,16 @@ before(async () => {
   agencyId = agency.id;
 
   const producer = await prisma.user.create({
-    data: { email: `pairing-producer-${suffix}@test.local`, passwordHash: hash, firstName: 'Pair', lastName: 'Producer', role: 'PRODUCER', agencyId, status: 'ACTIVE' },
+    data: { email: `pairing-producer-${suffix}@test.local`, passwordHash: hash, firstName: 'Pair', lastName: 'Producer', role: 'PLATFORM_OWNER', agencyId, status: 'ACTIVE' },
   });
   producerId = producer.id;
   producerCookie = `evenflow_session=${(await createSession(producerId)).rawToken}`;
+
+  const realProducer = await prisma.user.create({
+    data: { email: `pairing-real-producer-${suffix}@test.local`, passwordHash: hash, firstName: 'Real', lastName: 'Producer', role: 'PRODUCER', agencyId, status: 'ACTIVE' },
+  });
+  realProducerId = realProducer.id;
+  realProducerCookie = `evenflow_session=${(await createSession(realProducerId)).rawToken}`;
 
   // APPROVED with devicePairingEnabled — tested separately below for the
   // deny-by-default case; most tests here want pairing to actually work.
@@ -48,8 +59,8 @@ after(async () => {
   await prisma.extensionDevice.deleteMany({ where: { authorization: { agencyId } } });
   await prisma.producerRecordingEligibility.deleteMany({ where: { authorization: { agencyId } } });
   await prisma.agencyCallIntelligenceAuthorization.deleteMany({ where: { agencyId } });
-  await prisma.session.deleteMany({ where: { userId: producerId } });
-  await prisma.user.delete({ where: { id: producerId } });
+  await prisma.session.deleteMany({ where: { userId: { in: [producerId, realProducerId] } } });
+  await prisma.user.deleteMany({ where: { id: { in: [producerId, realProducerId] } } });
   await prisma.agency.delete({ where: { id: agencyId } }).catch(() => {});
   await new Promise((resolve) => server.close(resolve));
 
@@ -66,7 +77,12 @@ test('generating a pairing code requires a real session', async () => {
   assert.equal(res.status, 401);
 });
 
-test('a producer can generate a pairing code, and redeeming it with a matching fingerprint issues a working device token', async () => {
+test('generating a pairing code is Platform-Owner-only now — a producer is forbidden', async () => {
+  const res = await fetch(`${baseUrl}/api/call-intelligence/devices/pairing-code`, { method: 'POST', headers: { Cookie: realProducerCookie } });
+  assert.equal(res.status, 403);
+});
+
+test('generating a pairing code, and redeeming it with a matching fingerprint, issues a working device token', async () => {
   const genRes = await fetch(`${baseUrl}/api/call-intelligence/devices/pairing-code`, { method: 'POST', headers: { Cookie: producerCookie } });
   assert.equal(genRes.status, 201);
   const genBody = await genRes.json();
